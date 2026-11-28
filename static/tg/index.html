@@ -27,6 +27,8 @@
 </div>
 
 <div id="dash" hidden>
+<div class="card" id="sig" hidden><h2 id="sig_t"></h2><div id="sig_b"></div><div id="sig_m" class="mut"></div>
+<a class="btn" id="sig_open" target="_blank" rel="noopener">Open this setup on TradeLens</a></div>
 <div class="card"><h2>Your account</h2>
 <div class="kv"><span>Account</span><b id="d_email"></b></div>
 <div class="kv"><span>Membership</span><b id="d_tier"></b></div></div>
@@ -68,12 +70,31 @@ function render(me){
   $('upg').href=SITE+'/billing.html';
   show('dash');
 }
+async function showSignal(){
+  const sid=parseInt(new URLSearchParams(location.search).get('s'),10);
+  if(!sid||!TOKEN)return;
+  const card=$('sig'),body=$('sig_b'),msg=$('sig_m');
+  try{
+    const d=await api('signals'),x=(d.signals||[]).find(s=>s.id===sid);
+    body.textContent='';msg.textContent='';
+    $('sig_open').href=SITE+'/signals.html?utm_source=Telegram&utm_medium=alert';
+    if(!x){$('sig_t').textContent='Signal';msg.textContent='This setup is no longer in the list. Older setups are on the TradeLens signals page.';card.hidden=false;return}
+    $('sig_t').textContent=x.name+': '+x.direction+' '+x.style+' setup';
+    row(body,'Risk',x.risk);
+    row(body,'Status',x.actionable?'Open until '+new Date(x.expires_at*1000).toLocaleString():x.status);
+    row(body,'Opened by you',x.opened?'Yes':'No');
+    if(x.entry!=null){row(body,'Entry',x.entry);row(body,'Stop',x.stop);row(body,'Target',x.target);if(x.rr!=null)row(body,'Reward : risk',x.rr);
+      if(x.risk_notes)msg.textContent=x.risk_notes}
+    else msg.textContent='The levels appear once you open this setup on TradeLens. Opening uses your signals allowance, as on the website.';
+    card.hidden=false;
+  }catch(e){}
+}
 async function start(){
   if(!tg||!tg.initData){show('outside');return}
   tg.ready();tg.expand();
   try{
     const d=await api('session',{method:'POST',body:JSON.stringify({init_data:tg.initData})});
-    if(d.linked){TOKEN=d.token;render(d.me)}else{show('linkbox')}
+    if(d.linked){TOKEN=d.token;render(d.me);showSignal()}else{show('linkbox')}
   }catch(e){$('load').textContent='Please close and reopen this page from the bot.';}
 }
 $('signup').href=SITE+'/login.html?utm_source=Telegram&utm_medium=miniapp';
@@ -81,7 +102,7 @@ $('go').onclick=async()=>{
   $('lmsg').textContent='';$('go').disabled=true;
   try{
     const d=await api('link',{method:'POST',body:JSON.stringify({init_data:tg.initData,email:$('em').value,password:$('pw').value})});
-    $('pw').value='';TOKEN=d.token;render(d.me);
+    $('pw').value='';TOKEN=d.token;render(d.me);showSignal();
   }catch(e){$('lmsg').textContent=e.message}
   $('go').disabled=false;
 };
