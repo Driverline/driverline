@@ -24,12 +24,14 @@ def also() -> bool:
     return os.environ.get("CONNECT_ALERTS_ALSO") == "1"
 
 
-def _send(chat_id: int, text: str) -> bool:
+def _send(chat_id: int, text: str, signal_id: int = None) -> bool:
     """True when Telegram accepted the message. A member who blocked the bot is simply skipped. The URL (it holds the token) is never logged."""
     from . import connect
     body = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     url = os.environ.get("CONNECT_MINIAPP_URL", "").strip()          # the same Mini App address the bot's own button uses
     if url.startswith("https://"):
+        if signal_id:                                                 # the Mini App shows this one signal's card first
+            url += ("&" if "?" in url else "?") + f"s={int(signal_id)}"
         body["reply_markup"] = {"inline_keyboard": [[{"text": "Open TradeLens", "web_app": {"url": url}}]]}
     try:
         r = httpx.post(f"https://api.telegram.org/bot{connect._bot_token()}/sendMessage", json=body, timeout=10.0)
@@ -74,7 +76,7 @@ def notify_new(signal_ids: list, sender=None) -> int:
                         f"{'BUY' if sig['direction'] > 0 else 'SELL'} setup, risk {sig['risk']}. Open TradeLens to see the levels. "
                         "Track and close your trades; never leave them unattended.")
                 try:
-                    ok = sender(link["telegram_id"], text)
+                    ok = sender(link["telegram_id"], text, sid) if sender is _send else sender(link["telegram_id"], text)
                 except Exception as e:
                     print(f"[connect-alerts] send failed: {type(e).__name__}", flush=True)
                     continue

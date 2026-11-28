@@ -122,13 +122,18 @@ class Alerts(unittest.TestCase):
         with patch.object(connect_alerts.httpx, "post", lambda url, json=None, timeout=None: (seen.append(json), R())[1], create=True), \
                 patch.dict(os.environ, {"CONNECT_BOT_TOKEN": "1:t", "CONNECT_MINIAPP_URL": "https://example.test/tg/"}):
             self.assertTrue(connect_alerts._send(5, "hello"))
+            connect_alerts._send(5, "hello", 42)
+            os.environ["CONNECT_MINIAPP_URL"] = "https://example.test/tg/?x=1"
+            connect_alerts._send(5, "hello", 7)
             os.environ["CONNECT_MINIAPP_URL"] = "http://insecure.test/"
             connect_alerts._send(5, "hello")
             del os.environ["CONNECT_MINIAPP_URL"]
             connect_alerts._send(5, "hello")
         self.assertEqual(seen[0]["reply_markup"]["inline_keyboard"][0][0], {"text": "Open TradeLens", "web_app": {"url": "https://example.test/tg/"}})
-        self.assertNotIn("reply_markup", seen[1])
-        self.assertNotIn("reply_markup", seen[2])
+        self.assertEqual(seen[1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"], "https://example.test/tg/?s=42")
+        self.assertEqual(seen[2]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"], "https://example.test/tg/?x=1&s=7")
+        self.assertNotIn("reply_markup", seen[3])
+        self.assertNotIn("reply_markup", seen[4])
 
     def test_it_is_off_by_default(self):
         for k in ("CONNECT_ALERTS", "CONNECT_SECRET", "CONNECT_BOT_TOKEN"):
