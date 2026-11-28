@@ -27,9 +27,12 @@ def also() -> bool:
 def _send(chat_id: int, text: str) -> bool:
     """True when Telegram accepted the message. A member who blocked the bot is simply skipped. The URL (it holds the token) is never logged."""
     from . import connect
+    body = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    url = os.environ.get("CONNECT_MINIAPP_URL", "").strip()          # the same Mini App address the bot's own button uses
+    if url.startswith("https://"):
+        body["reply_markup"] = {"inline_keyboard": [[{"text": "Open TradeLens", "web_app": {"url": url}}]]}
     try:
-        r = httpx.post(f"https://api.telegram.org/bot{connect._bot_token()}/sendMessage",
-                       json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True}, timeout=10.0)
+        r = httpx.post(f"https://api.telegram.org/bot{connect._bot_token()}/sendMessage", json=body, timeout=10.0)
     except httpx.HTTPError as e:
         print(f"[connect-alerts] send failed: {type(e).__name__}", flush=True)
         return False

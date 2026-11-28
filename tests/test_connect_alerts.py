@@ -6,6 +6,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -112,6 +113,22 @@ class Alerts(unittest.TestCase):
                 self.assertIsNone(con.execute("SELECT 1 FROM connect_alert_sent WHERE user_id=?", (uid2,)).fetchone())
         finally:
             os.environ.pop("CONNECT_ALERTS_ALSO", None)
+
+    def test_alert_carries_an_open_tradelens_button_when_the_mini_app_url_is_set(self):
+        seen = []
+
+        class R:
+            status_code = 200
+        with patch.object(connect_alerts.httpx, "post", lambda url, json=None, timeout=None: (seen.append(json), R())[1], create=True), \
+                patch.dict(os.environ, {"CONNECT_BOT_TOKEN": "1:t", "CONNECT_MINIAPP_URL": "https://example.test/tg/"}):
+            self.assertTrue(connect_alerts._send(5, "hello"))
+            os.environ["CONNECT_MINIAPP_URL"] = "http://insecure.test/"
+            connect_alerts._send(5, "hello")
+            del os.environ["CONNECT_MINIAPP_URL"]
+            connect_alerts._send(5, "hello")
+        self.assertEqual(seen[0]["reply_markup"]["inline_keyboard"][0][0], {"text": "Open TradeLens", "web_app": {"url": "https://example.test/tg/"}})
+        self.assertNotIn("reply_markup", seen[1])
+        self.assertNotIn("reply_markup", seen[2])
 
     def test_it_is_off_by_default(self):
         for k in ("CONNECT_ALERTS", "CONNECT_SECRET", "CONNECT_BOT_TOKEN"):
