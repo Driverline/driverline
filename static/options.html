@@ -78,24 +78,26 @@ function settingsForm(card,s){
   const ab=()=>{const x=D.strategies.find(y=>y.key===st.value);about.textContent=x.about};st.onchange=ab;ab();
   card.append(field('Strategy',st),about);
   card.append(el('h3','','Symbols'));
+  const adv=document.createElement('details');adv.style.cssText='margin:12px 0;border:1px solid var(--line);border-radius:10px;padding:8px 12px';
+  const sum=document.createElement('summary');sum.textContent='Advanced settings (stake, limits, martingale)';sum.style.cssText='cursor:pointer;font-weight:600';adv.append(sum);
   const box=el('div');box.style.cssText='display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 12px;margin:6px 0';const ins=[];
   D.symbols.forEach(x=>{const t=tick(x.name,s.symbols.includes(x.key));t.c.value=x.key;ins.push(t.c);t.box.style.margin='0';box.append(t.box)});card.append(box);
   const du=sel(D.durations.map(x=>[x,x+' min']),s.duration),gr=sel(D.growth_rates.map(x=>[x,(x*100)+'% per tick']),s.growth_rate),tp=num(s.accu_tp);
-  card.append(field('Duration (Rise/Fall)',du),field('Accumulator growth rate',gr),field('Accumulator take profit per trade (USD)',tp));
-  card.append(el('h3','','Stake and risk'));
+  adv.append(field('Duration (Rise/Fall)',du),field('Accumulator growth rate',gr),field('Accumulator take profit per trade (USD)',tp));
+  adv.append(el('h3','','Stake and risk'));
   const sm=sel([['fixed','Fixed stake (USD)'],['pct','Percent of my balance']],s.stake_mode),sk=num(s.stake),rp=num(s.risk_pct),ms=num(s.max_stake);
   const kw=field('Stake (USD)',sk),rw=field('Risk per trade (% of balance, up to '+D.caps.risk_pct+')',rp);
   const sw=()=>{kw.hidden=sm.value!=='fixed';rw.hidden=sm.value!=='pct'};sm.onchange=sw;sw();
-  card.append(field('Stake type',sm),kw,rw,field('Largest stake ever placed (USD)',ms,'Hard ceiling for any single trade, martingale steps included. Platform maximum '+D.caps.max_stake+' USD.'));
-  card.append(el('h3','','Session stop loss and target'));
+  adv.append(field('Stake type',sm),kw,rw,field('Largest stake ever placed (USD)',ms,'Hard ceiling for any single trade, martingale steps included. Platform maximum '+D.caps.max_stake+' USD.'));
+  adv.append(el('h3','','Session stop loss and target'));
   const sl=num(s.session_sl),stp=num(s.session_tp);
-  card.append(field('Stop loss for a session (USD, 0 = none)',sl,'AutoTrading stops by itself when the session has lost this much.'),
+  adv.append(field('Stop loss for a session (USD, 0 = none)',sl,'AutoTrading stops by itself when the session has lost this much.'),
     field('Target for a session (USD, 0 = none)',stp,'AutoTrading stops by itself when the session has won this much.'));
-  card.append(el('h3','','Daily limits'));
+  adv.append(el('h3','','Daily limits'));
   const dl=num(s.daily_loss),mp=num(s.max_per_day),mo=num(s.max_open),cl=num(s.cooldown_losses);
-  card.append(field('Daily loss limit (USD)',dl,'Open trades count at full stake. When it is reached, no new trades until tomorrow (UTC).'),field('Most trades per day',mp),
+  adv.append(field('Daily loss limit (USD)',dl,'Open trades count at full stake. When it is reached, no new trades until tomorrow (UTC).'),field('Most trades per day',mp),
     field('Most open trades at once',mo),field('Pause after this many losses in a row',cl,'Pauses for '+D.caps.cooldown_mins+' minutes.'));
-  card.append(el('h3','','Trading style'));
+  adv.append(el('h3','','Trading style'));
   const mg=sel([['0','Fixed stake: every trade uses the same stake'],['1','Martingale: multiply the stake after a loss']],s.martingale?'1':'0'),mm=num(s.mg_mult),mst=num(s.mg_steps);
   const mgw=el('div'),worst=el('div','warn');
   const ack=tick('I understand that a martingale does not improve my odds. It wins small amounts often and can lose a large amount in one run of losses. I set limits I can afford to lose.',s.ack_martingale);
@@ -103,12 +105,33 @@ function settingsForm(card,s){
   const calc=()=>{mgw.hidden=mg.value!=='1';const b=sm.value==='fixed'?Number(sk.value):null;
     if(b&&mm.value&&mst.value){let tot=0,x=b,list=[];for(let i=0;i<Number(mst.value);i++){list.push(x.toFixed(2));tot+=x;x*=Number(mm.value)}worst.textContent='Chain: '+list.join(' → ')+' USD. If every step loses you lose '+usd(-tot).slice(1)+'. That must stay inside your daily loss limit and your largest stake.'}else worst.textContent=''};
   [mg,mm,mst,sk,sm].forEach(x=>x.oninput=x.onchange=calc);calc();
-  card.append(field('Style',mg),mgw);
-  const re=tick('Only trade a strategy whose backtest still beats break-even at the quoted payout (demo accounts only; real accounts always require it)',s.require_edge);card.append(re.box);
+  adv.append(field('Style',mg),mgw);
+  const re=tick('Edge check (recommended): only trade a strategy whose backtest beats break-even at the quoted payout. Real accounts always require it. On a demo account, untick it to test a strategy that has no proven edge.',s.require_edge);
+  // Quick setup: one tap fills the stake and the limits from your balance. Everything stays editable under Advanced settings.
+  const bal=()=>{const a=ACC.find(x=>String(x.id)===String(acctId));return a&&a.balance>0?a.balance:100};
+  const PRESETS={careful:{label:'Careful',pct:0.5,max:5,open:1,cool:3,mps:10},standard:{label:'Standard',pct:1,max:10,open:1,cool:4,mps:20},active:{label:'Active',pct:2,max:20,open:2,cool:4,mps:40}};
+  const qnote=el('small','mut');
+  const applyPreset=k=>{const p=PRESETS[k],b=bal(),st0=Math.round(Math.min(Math.max(b*p.pct/100,0.35),p.max)*100)/100;
+    const slv=Math.max(1,Math.round(st0*10)),tpv=Math.max(1,Math.round(st0*15)),dlv=Math.max(1,Math.min(Math.round(st0*20),Math.floor(b*0.45)));
+    sm.value='pct';rp.value=p.pct;ms.value=p.max;sl.value=slv;stp.value=tpv;dl.value=dlv;mp.value=p.mps;mo.value=p.open;cl.value=p.cool;mg.value='0';
+    sm.onchange();mg.onchange();
+    qnote.textContent=p.label+': each trade stakes about '+usd(st0)+' ('+p.pct+'% of your balance, never more than '+usd(p.max)+'), no martingale, '+p.open+' trade'+(p.open>1?'s':'')+' at a time, at most '+p.mps+' a day. A session stops by itself at -'+usd(slv)+' or +'+usd(tpv)+', and the day stops at -'+usd(dlv)+'. Press Save settings, then Start session.'};
+  const qrow=el('div');qrow.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin:8px 0';
+  Object.keys(PRESETS).forEach(k=>{const b=el('button','ghost',PRESETS[k].label);b.type='button';b.style.cssText='width:auto;padding:8px 14px';b.onclick=()=>applyPreset(k);qrow.append(b)});
+  card.append(el('h3','','Quick setup'),el('small','mut','Not sure what to set? Tap a level and the stake and limits are filled in for you.'),qrow,qnote,re.box,adv);
   return()=>({strategy:st.value,symbols:ins.filter(c=>c.checked).map(c=>c.value),duration:Number(du.value),growth_rate:Number(gr.value),accu_tp:Number(tp.value),
     stake_mode:sm.value,stake:Number(sk.value),risk_pct:Number(rp.value),max_stake:Number(ms.value),session_sl:Number(sl.value),session_tp:Number(stp.value),
     daily_loss:Number(dl.value),max_per_day:Number(mp.value),max_open:Number(mo.value),cooldown_losses:Number(cl.value),martingale:mg.value==='1',
     mg_mult:Number(mm.value),mg_steps:Number(mst.value),ack_martingale:ack.c.checked,require_edge:re.c.checked,account_id:acctId});
+}
+function whyNot(s,S,acct){
+  // What is stopping AutoTrading right now, from the saved settings and the stored backtest. The server still makes every real decision.
+  const why=[],X=D.strategies.find(y=>y.key===s.strategy),real=!!(acct&&acct.type==='real');
+  if(!S.on)why.push('No session is running. Press Start session. A session also ends by itself when your Deriv connection ends (about an hour), so start it again after reconnecting.');
+  if(!s.symbols||!s.symbols.length)why.push('No symbols are selected. Tick at least one under Symbols.');
+  if((real||s.require_edge)&&!D.validation.some(v=>v.strategy===s.strategy&&v.edge))
+    why.push('The edge check is on and '+(X?X.label:s.strategy)+' has no proven edge in the backtest, so every setup is skipped. '+(real?'Real accounts always require it.':'To test it on this demo account, untick the edge check below, then Save settings and Start session.'));
+  return why;
 }
 function autoCard(root){
   const s=D.settings,S=D.session,c=el('div','card');c.append(el('h2','','AutoTrading'),
@@ -117,6 +140,8 @@ function autoCard(root){
   if(S.on){status.append(el('b','win','Session running'),el('div','mut','Ends by '+when(S.ends)+' · '+(S.pnl!=null?usd(S.pnl)+' this session':'')),el('div','mut',S.note||''))}
   else status.append(el('b','','No session running'),el('div','mut',S.note||''));
   c.append(status);
+  const acct0=ACC.find(a=>String(a.id)===String(acctId)),why=whyNot(s,S,acct0);
+  if(why.length){const w=el('div','warn');w.style.cssText='margin:8px 0';w.append(el('b','','Why nothing is trading yet'));why.forEach(t=>{const d=el('div','',t);d.style.marginTop='4px';w.append(d)});c.append(w)}
   const get=settingsForm(c,s),out=el('div','mut');
   const save=el('button','','Save settings'),start=el('button','',S.on?'Stop session':'Start session'),real=tick('This is a REAL-money account and I want AutoTrading to place real-money trades for me.',false);
   const acct=ACC.find(a=>a.id===acctId);if(acct&&acct.type==='real')c.append(real.box);
