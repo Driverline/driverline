@@ -55,8 +55,12 @@ CANDLE_BARS = 400            # M1 candles read for a live signal
 BACKTEST_BARS = 5000         # M1 candles read for a backtest (Deriv's per-request ceiling)
 PAYOUT_RATIO_ASSUMED = float(os.environ.get("DERIV_OPT_PAYOUT_RATIO", "0.85"))     # only for the offline backtest
 _locks: dict = {}
-SETTLE_EVERY = 45               # seconds between automatic result checks per member (a manual check is never throttled)
+SETTLE_EVERY = 60               # seconds between automatic result checks per member (a manual check is never throttled)
 _last_settle: dict = {}         # user id -> when the automatic check last ran
+CLOSES_TTL = 55                 # candles are 1-minute: asking Deriv for them every 20 s only wastes connections
+BACKOFF_SECS = 120              # how long to stop asking Deriv after it answers 429 (too many requests)
+_closes_cache: dict = {}        # symbol code -> (when, closes)
+_backoff = {"until": 0}
 _settle_problem: dict = {}      # user id -> (when, short text) while Deriv could not be asked about the open contracts; no URLs or codes in it
 
 
@@ -232,6 +236,26 @@ def _why(e: Exception) -> str:
     return f"{type(e).__name__}" + (f" (HTTP {code})" if code else "")
 
 
+def _note_limit(e: Exception) -> None:
+    """Deriv answers HTTP 429 when it is asked too often. Stop asking for a while instead of making it worse."""
+    if getattr(getattr(e, "response", None), "status_code", None) == 429:
+        _backoff["until"] = _now() + BACKOFF_SECS
+        print(f"[deriv-options] Deriv said too many requests (429): pausing its calls for {BACKOFF_SECS} s", flush=True)
+
+
+def _backing_off() -> bool:
+    return _now() < _backoff["until"]
+
+
+async def _closes_cached(code: str) -> list:
+    hit = _closes_cache.get(code)
+    if hit and _now() - hit[0] < CLOSES_TTL:
+        return hit[1]
+    closes = await _closes(code, CANDLE_BARS)
+    _closes_cache[code] = (_now(), closes)
+    return closes
+
+
 def _contract_result(resp: dict):
     c = resp.get("proposal_open_contract") or {}
     status = str(c.get("status") or "").lower()
@@ -286,6 +310,7 @@ async def _settle_open(uid: int, app_id: str, token: str, force: bool = False) -
             raise
         except Exception as e:
             failed = _why(e)
+            _note_limit(e)
             print(f"[deriv-options] settle failed: {failed}", flush=True)
             continue
         for cid, closed, profit, status in results:
@@ -622,6 +647,8 @@ async def check_trades(request):
     user = auth.require_user(request)
     _need_page(user)
     app_id, token = DT._session(user)
+    if _backing_off():
+        raise HTTPException(429, "Deriv is limiting how often TradeLens may ask. Wait a minute and try again.")
     try:
         await _settle_open(user["id"], app_id, token, force=True)
     except PermissionError:
@@ -674,7 +701,7 @@ async def _auto_user(uid: int, cache: dict):
         if not token or _now() >= (row["session_ends"] or 0):
             return stop("Your Deriv connection ended, so AutoTrading stopped. Connect Deriv and start it again.")
         on_, app_id = DT._enabled()
-        if not on_:
+        if not on_ or _backing_off():
             return
         try:
             await _settle_open(uid, app_id, token)
@@ -707,10 +734,13 @@ async def _auto_user(uid: int, cache: dict):
             if key in st["open_symbols"] or key not in L.SYMBOLS:
                 continue
             code = INSTRUMENTS[key][0]
+            if _backing_off():
+                return
             if code not in cache:
                 try:
-                    cache[code] = await asyncio.wait_for(_closes(code, CANDLE_BARS), timeout=30)
-                except Exception:
+                    cache[code] = await asyncio.wait_for(_closes_cached(code), timeout=30)
+                except Exception as e:
+                    _note_limit(e)
                     cache[code] = []
             sig = L.latest_signal(cfg["strategy"], cache[code])
             if not sig:
@@ -727,7 +757,8 @@ async def _auto_user(uid: int, cache: dict):
             except PlanError as e:
                 _note(uid, f"Deriv could not price {INSTRUMENTS[key][1]}: {e}")
                 continue
-            except Exception:
+            except Exception as e:
+                _note_limit(e)
                 continue
             blocked = _edge_gate(cfg, key, acct["type"], q)
             if blocked:

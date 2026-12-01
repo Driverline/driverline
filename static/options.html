@@ -127,7 +127,8 @@ function settingsForm(card,s){
 function whyNot(s,S,acct){
   // What is stopping AutoTrading right now, from the saved settings and the stored backtest. The server still makes every real decision.
   const why=[],X=D.strategies.find(y=>y.key===s.strategy),real=!!(acct&&acct.type==='real');
-  if(D.settle_problem&&D.today&&D.today.open_n>0)why.push('TradeLens cannot read the result of your '+D.today.open_n+' open trade'+(D.today.open_n>1?'s':'')+' from Deriv right now ('+D.settle_problem+'), so it still counts '+(D.today.open_n>1?'them':'it')+' as open and will not place new ones above your open-trades limit. Tap Refresh results under Recent trades. If it keeps failing, check the trades in your Deriv account and use Release trades I cannot verify.');
+  if(D.settle_problem&&/429/.test(D.settle_problem))why.push('Deriv is limiting how often TradeLens may ask it (too many requests, HTTP 429). TradeLens pauses its calls for a couple of minutes and retries by itself. Nothing needs doing; new trades wait until it can read your results again.');
+  else if(D.settle_problem&&D.today&&D.today.open_n>0)why.push('TradeLens cannot read the result of your '+D.today.open_n+' open trade'+(D.today.open_n>1?'s':'')+' from Deriv right now ('+D.settle_problem+'), so it still counts '+(D.today.open_n>1?'them':'it')+' as open and will not place new ones above your open-trades limit. Tap Refresh results under Recent trades. If it keeps failing, check the trades in your Deriv account and use Release trades I cannot verify.');
   if(!S.on)why.push('No session is running. Press Start session. A session also ends by itself when your Deriv connection ends (about an hour), so start it again after reconnecting.');
   if(!s.symbols||!s.symbols.length)why.push('No symbols are selected. Tick at least one under Symbols.');
   if((real||s.require_edge)&&!D.validation.some(v=>v.strategy===s.strategy&&v.edge))

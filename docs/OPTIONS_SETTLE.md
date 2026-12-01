@@ -7,3 +7,10 @@ Why: AutoTrading counts a trade as open until Deriv reports its result. If Trade
 - The Options page shows the reason in "Why nothing is trading yet" while open trades cannot be read.
 - **Release trades I cannot verify** (`POST /api/options/trades/release`): the member's own open trades older than 10 minutes are marked `unverified` with no profit. Nothing is sent to Deriv, totals are not guessed, and an event is logged.
 - Not changed: the edge check, stake caps, session and daily limits, real-account rules.
+
+## Too many requests (HTTP 429), found 1 Dec 2026
+The logs showed `settle failed: InvalidStatus (HTTP 429)`: Deriv refuses new connections when it is asked too often. The loop used to open one public connection per symbol every 20 s (up to 10) plus proposals and result checks.
+- Candles are reused for 55 s (`CLOSES_TTL`): they are 1-minute candles, so asking every 20 s gained nothing.
+- Result checks run at most every 60 s, and only when a trade is open.
+- After any 429 every Deriv call from this feature pauses for 120 s (`BACKOFF_SECS`), then resumes on its own. A manual Refresh results during the pause answers "wait a minute".
+- Other errors do not start a pause. Rules, limits and the edge check are unchanged.

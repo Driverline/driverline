@@ -70,6 +70,8 @@ class Opt(unittest.TestCase):
     def setUp(self):
         import json
         self.user = mk("admin")
+        O._closes_cache.clear()
+        O._backoff["until"] = 0
         self.bought, self.quote_ratio = [], 0.85
         with closing(O.db()) as con:
             O._save_row(con, self.user["id"], cfg=json.dumps(CFG), auto_on=1, account_id="DOT1", account_type="demo",
@@ -194,6 +196,43 @@ class Opt(unittest.TestCase):
             r = con.execute("SELECT auto_on, last_note FROM opt_settings WHERE user_id=?", (self.user["id"],)).fetchone()
         self.assertEqual(r["auto_on"], 0)
         self.assertIn("connection", r["last_note"])
+
+    def test_candles_are_reused_for_a_minute(self):
+        calls = []
+        base = O._closes
+
+        async def counting(code, bars):
+            calls.append(code)
+            return await base(code, bars)
+        O._closes = counting
+        try:
+            for _ in range(3):
+                self.cycle()
+        finally:
+            O._closes = base
+        self.assertEqual(calls.count("R_100"), 1)                   # three cycles, one request for the same symbol
+
+    def test_a_429_pauses_every_call_to_deriv(self):
+        class TooMany(Exception):
+            response = types.SimpleNamespace(status_code=429)
+        O._note_limit(TooMany("x"))
+        self.assertTrue(O._backing_off())
+        called = []
+
+        async def closes(code, bars):
+            called.append(code)
+            return list(DOWN)
+        O._closes = closes
+        self.cycle()
+        self.assertEqual(called, [])                                 # nothing was asked while backing off
+        self.assertEqual(len(self.rows()), 0)
+        O._backoff["until"] = 0
+        self.cycle()
+        self.assertEqual(len(self.rows()), 1)                        # and it carries on afterwards
+
+    def test_other_errors_do_not_start_a_pause(self):
+        O._note_limit(RuntimeError("x"))
+        self.assertFalse(O._backing_off())
 
 
 class Settle(unittest.TestCase):
