@@ -28,3 +28,9 @@ Deriv's connection step answered `429 RateLimit` with `Retry-After: 1` (via Clou
 - A result check that gets this refusal now waits the hinted time (+0.5 s, at most 5 s) and tries again, up to 3 times.
 - The pause after a 429 follows Retry-After (5x, at least 15 s, at most 120 s) instead of always 120 s.
 - Price-history connections are spaced 0.4 s apart so a cycle over ten symbols is no longer a burst.
+
+## Reading a contract answer
+
+A contract counts as closed when Deriv says `is_sold` (number or text), a status of won/lost/sold, or `is_expired` with a sell price. Profit comes from `profit`, else sell price minus buy price.
+When Deriv answers without an error but the contract does not count as closed, one log line shows the status fields it sent (`contract not closed per Deriv: flags=... has=...`), never ids or text.
+The "Release trades I cannot verify" button shows whenever a trade has been open and unread for more than 10 minutes, not only after an error.

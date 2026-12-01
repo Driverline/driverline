@@ -194,7 +194,7 @@ function tradesCard(root){
   const c=el('div','card');c.append(el('h2','','Recent trades'));
   const b=el('button','ghost','Refresh results'),out=el('div','mut');
   b.onclick=async()=>{busy(b,true);try{await api('/api/options/trades/check',{});await load()}catch(e){msg(out,e.message,'err');busy(b,false)}};c.append(b,out);
-  if(D.settle_problem&&D.today&&D.today.open_n>0){const rl=el('button','ghost','Release trades I cannot verify');rl.style.marginTop='8px';
+  if(D.trades.some(t=>t.status==='placed'&&!t.result_status&&t.created_at<Date.now()/1000-600)){const rl=el('button','ghost','Release trades I cannot verify');rl.style.marginTop='8px';
     rl.onclick=async()=>{if(!confirm('TradeLens will stop counting your open trades older than 10 minutes as open, and show them as unverified with no profit figure. Nothing is sent to Deriv. Check their real result in your Deriv account. Continue?'))return;
       busy(rl,true);try{const r=await api('/api/options/trades/release',{});msg(out,r.released+' trade(s) released.','win');await load()}catch(e){msg(out,e.message,'err');busy(rl,false)}};c.append(rl)}
   if(!D.trades.length)c.append(el('p','mut','No trades yet.'));

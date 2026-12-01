@@ -305,14 +305,31 @@ async def _closes_cached(code: str) -> list:
     return closes
 
 
+def _truthy(v) -> bool:
+    return v is True or str(v).strip().lower() in ("1", "true", "yes")
+
+
 def _contract_result(resp: dict):
     c = resp.get("proposal_open_contract") or {}
     status = str(c.get("status") or "").lower()
-    closed = bool(c.get("is_sold")) or status in ("won", "lost", "sold")
+    sell = DT._num_or_none(c.get("sell_price"))
+    buy = DT._num_or_none(c.get("buy_price"))
+    closed = _truthy(c.get("is_sold")) or status in ("won", "lost", "sold") or (_truthy(c.get("is_expired")) and sell is not None)
     profit = DT._num_or_none(c.get("profit"))
-    if profit is None and DT._num_or_none(c.get("sell_price")) is not None and DT._num_or_none(c.get("buy_price")) is not None:
-        profit = round(float(c["sell_price"]) - float(c["buy_price"]), 2)
+    if profit is None and sell is not None and buy is not None:
+        profit = round(sell - buy, 2)
     return closed and profit is not None, profit, status
+
+
+def _shape(resp: dict) -> str:
+    """What Deriv sent for a contract that is not closed, without any values that identify anyone: the field names plus the
+    few status fields. Written to the log so a wrong reading can be fixed from facts."""
+    c = resp.get("proposal_open_contract")
+    if not isinstance(c, dict):
+        return f"proposal_open_contract is {type(c).__name__}; keys={sorted(str(k) for k in resp)[:8]}"
+    flags = {k: c.get(k) for k in ("status", "is_sold", "is_expired", "is_valid_to_sell", "is_settleable") if k in c}
+    has = {k: (c.get(k) is not None) for k in ("profit", "sell_price", "buy_price", "exit_tick", "sell_time") if k in c}
+    return f"flags={flags} has={has} fields={len(c)}"
 
 
 async def _check_many(app_id, token, account_id, contract_ids: list) -> list:
@@ -355,6 +372,8 @@ async def _check_once(app_id, token, account_id, contract_ids: list) -> list:
                     print(f"[deriv-options] contract check failed: {_why(e)}", flush=True)
                     continue
                 closed, profit, status = _contract_result(resp)
+                if not closed:
+                    print(f"[deriv-options] contract not closed per Deriv: {_shape(resp)}", flush=True)
                 out.append((cid, closed, profit, status))
     except PermissionError:
         raise

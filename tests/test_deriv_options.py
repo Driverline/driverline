@@ -410,5 +410,28 @@ class Retry(unittest.TestCase):
         self.assertTrue(O._backoff["until"] - O._now() <= O.BACKOFF_SECS + 1)
 
 
+class Reading(unittest.TestCase):
+    """How a contract answer from Deriv is read."""
+    def r(self, **c):
+        return O._contract_result({"proposal_open_contract": c})
+
+    def test_sold_with_profit_is_closed(self):
+        self.assertEqual(self.r(is_sold=1, status="sold", profit=1.01), (True, 1.01, "sold"))
+
+    def test_text_flags_and_missing_profit(self):
+        self.assertEqual(self.r(is_sold="1", buy_price=1, sell_price=2.01), (True, 1.01, ""))
+        self.assertEqual(self.r(is_sold="0", status="open", profit=0.2)[0], False)      # the text "0" is not true
+        self.assertEqual(self.r(status="won", profit=1.5)[0], True)
+        self.assertEqual(self.r(is_expired=1, sell_price=0, buy_price=1), (True, -1.0, ""))
+
+    def test_open_contract_is_not_closed_and_shape_is_safe(self):
+        self.assertEqual(self.r(is_sold=0, status="open", profit=0.1)[0], False)
+        out = O._shape({"proposal_open_contract": {"status": "open", "is_sold": 0, "profit": 0.1, "contract_id": 22417465039, "longcode": "secret text"}})
+        self.assertIn("status", out)
+        self.assertNotIn("22417465039", out)
+        self.assertNotIn("secret", out)
+        self.assertIn("keys=", O._shape({"error": {}}))
+
+
 if __name__ == "__main__":
     unittest.main()
