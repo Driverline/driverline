@@ -305,6 +305,18 @@ async def _closes_cached(code: str) -> list:
     return closes
 
 
+def _num(v):
+    """A number from Deriv's contract answer. The new API sends amounts as text ("1.01"), the old one as numbers; None when it is neither."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).strip()) if v is not None and str(v).strip() != "" else None
+    except ValueError:
+        return None
+
+
 def _truthy(v) -> bool:
     return v is True or str(v).strip().lower() in ("1", "true", "yes")
 
@@ -312,10 +324,10 @@ def _truthy(v) -> bool:
 def _contract_result(resp: dict):
     c = resp.get("proposal_open_contract") or {}
     status = str(c.get("status") or "").lower()
-    sell = DT._num_or_none(c.get("sell_price"))
-    buy = DT._num_or_none(c.get("buy_price"))
+    sell = _num(c.get("sell_price"))
+    buy = _num(c.get("buy_price"))
     closed = _truthy(c.get("is_sold")) or status in ("won", "lost", "sold") or (_truthy(c.get("is_expired")) and sell is not None)
-    profit = DT._num_or_none(c.get("profit"))
+    profit = _num(c.get("profit"))
     if profit is None and sell is not None and buy is not None:
         profit = round(sell - buy, 2)
     return closed and profit is not None, profit, status

@@ -34,3 +34,9 @@ Deriv's connection step answered `429 RateLimit` with `Retry-After: 1` (via Clou
 A contract counts as closed when Deriv says `is_sold` (number or text), a status of won/lost/sold, or `is_expired` with a sell price. Profit comes from `profit`, else sell price minus buy price.
 When Deriv answers without an error but the contract does not count as closed, one log line shows the status fields it sent (`contract not closed per Deriv: flags=... has=...`), never ids or text.
 The "Release trades I cannot verify" button shows whenever a trade has been open and unread for more than 10 minutes, not only after an error.
+
+## Root cause of "result never read" (found from the logs)
+
+Deriv's new API sends contract amounts as text (`"profit": "-1.00"`), while the old reading code accepted only numbers. Deriv had marked the
+contract sold with a won/lost status, but TradeLens found no usable profit, so it kept the trade open. Amounts are now read from text as well.
+Garbage values are still never guessed.

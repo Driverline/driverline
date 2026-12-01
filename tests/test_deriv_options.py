@@ -424,6 +424,14 @@ class Reading(unittest.TestCase):
         self.assertEqual(self.r(status="won", profit=1.5)[0], True)
         self.assertEqual(self.r(is_expired=1, sell_price=0, buy_price=1), (True, -1.0, ""))
 
+
+    def test_amounts_sent_as_text_are_read(self):
+        # what Deriv's new API really sends: status and flags fine, amounts as text
+        self.assertEqual(self.r(is_sold=1, status="lost", profit="-1.00", sell_price="0.00", buy_price="1.00"), (True, -1.0, "lost"))
+        self.assertEqual(self.r(is_sold=1, status="won", profit="1.01"), (True, 1.01, "won"))
+        self.assertEqual(self.r(is_sold=1, status="sold", buy_price="1.00", sell_price="2.01"), (True, 1.01, "sold"))
+        self.assertEqual(self.r(is_sold=1, status="sold", profit="n/a")[0], False)       # garbage is never guessed
+
     def test_open_contract_is_not_closed_and_shape_is_safe(self):
         self.assertEqual(self.r(is_sold=0, status="open", profit=0.1)[0], False)
         out = O._shape({"proposal_open_contract": {"status": "open", "is_sold": 0, "profit": 0.1, "contract_id": 22417465039, "longcode": "secret text"}})
