@@ -127,6 +127,7 @@ function settingsForm(card,s){
 function whyNot(s,S,acct){
   // What is stopping AutoTrading right now, from the saved settings and the stored backtest. The server still makes every real decision.
   const why=[],X=D.strategies.find(y=>y.key===s.strategy),real=!!(acct&&acct.type==='real');
+  if(D.settle_problem&&D.today&&D.today.open_n>0)why.push('TradeLens cannot read the result of your '+D.today.open_n+' open trade'+(D.today.open_n>1?'s':'')+' from Deriv right now ('+D.settle_problem+'), so it still counts '+(D.today.open_n>1?'them':'it')+' as open and will not place new ones above your open-trades limit. Tap Refresh results under Recent trades. If it keeps failing, check the trades in your Deriv account and use Release trades I cannot verify.');
   if(!S.on)why.push('No session is running. Press Start session. A session also ends by itself when your Deriv connection ends (about an hour), so start it again after reconnecting.');
   if(!s.symbols||!s.symbols.length)why.push('No symbols are selected. Tick at least one under Symbols.');
   if((real||s.require_edge)&&!D.validation.some(v=>v.strategy===s.strategy&&v.edge))
@@ -192,11 +193,14 @@ function tradesCard(root){
   const c=el('div','card');c.append(el('h2','','Recent trades'));
   const b=el('button','ghost','Refresh results'),out=el('div','mut');
   b.onclick=async()=>{busy(b,true);try{await api('/api/options/trades/check',{});await load()}catch(e){msg(out,e.message,'err');busy(b,false)}};c.append(b,out);
+  if(D.settle_problem&&D.today&&D.today.open_n>0){const rl=el('button','ghost','Release trades I cannot verify');rl.style.marginTop='8px';
+    rl.onclick=async()=>{if(!confirm('TradeLens will stop counting your open trades older than 10 minutes as open, and show them as unverified with no profit figure. Nothing is sent to Deriv. Check their real result in your Deriv account. Continue?'))return;
+      busy(rl,true);try{const r=await api('/api/options/trades/release',{});msg(out,r.released+' trade(s) released.','win');await load()}catch(e){msg(out,e.message,'err');busy(rl,false)}};c.append(rl)}
   if(!D.trades.length)c.append(el('p','mut','No trades yet.'));
   D.trades.forEach(t=>{const r=el('div');r.style.cssText='border-top:1px solid var(--line);padding:8px 0';
     const name=t.contract_type==='ACCU'?'Accumulator':t.contract_type==='CALL'?'Rise':'Fall';
     r.append(el('div','',name+' · '+t.symbol+' · '+usd(t.stake)+' · '+t.source+(t.step?' · step '+(t.step+1):'')+' · '+(t.account_type)));
-    r.append(t.status==='failed'?el('small','err','Not placed: '+(t.error||'')):t.result_status?el('small',t.profit>=0?'win':'loss',t.result_status+' '+usd(t.profit)):el('small','mut','Open or not checked yet'));
+    r.append(t.status==='failed'?el('small','err','Not placed: '+(t.error||'')):t.result_status==='unverified'?el('small','mut','Result not read from Deriv (released by you). Check it in your Deriv account.'):t.result_status?el('small',t.profit>=0?'win':'loss',t.result_status+' '+usd(t.profit)):el('small','mut','Open or not checked yet'));
     c.append(r)});
   if(D.events.length){c.append(el('h3','','AutoTrading log'));D.events.forEach(e=>c.append(el('small','mut',when(e.created_at)+' · '+e.detail),el('br')))}
   root.append(c);

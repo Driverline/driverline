@@ -196,5 +196,81 @@ class Opt(unittest.TestCase):
         self.assertIn("connection", r["last_note"])
 
 
+class Settle(unittest.TestCase):
+    """Reading the results of open contracts: one connection per account, a safe reason when Deriv cannot be asked, and releasing stuck trades."""
+    def setUp(self):
+        self.user = mk("admin")
+        self.uid = self.user["id"]
+        O._last_settle.pop(self.uid, None)
+        O._settle_problem.pop(self.uid, None)
+        self.calls = []
+        self.saved = O._check_many
+
+    def tearDown(self):
+        O._check_many = self.saved
+
+    def trade(self, cid, account="DOT1", age=3600):
+        with closing(O.db()) as con:
+            tid = con.insert("INSERT INTO opt_trades(user_id,account_id,account_type,symbol,strategy,contract_type,stake,source,status,contract_id,created_at) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (self.uid, account, "demo", "v100", "calm", "ACCU", 1.0, "auto", "placed", str(cid), int(time.time()) - age))
+            con.commit()
+            return tid
+
+    def row(self, tid):
+        with closing(O.db()) as con:
+            return dict(con.execute("SELECT * FROM opt_trades WHERE id=?", (tid,)).fetchone())
+
+    def test_one_connection_for_all_open_contracts_of_an_account(self):
+        a, b = self.trade(111), self.trade(222)
+
+        async def fake(app_id, token, account_id, ids):
+            self.calls.append((account_id, list(ids)))
+            return [(111, True, 0.52, "won"), (222, False, None, "open")]
+        O._check_many = fake
+        run(O._settle_open(self.uid, "app", "tok"))
+        self.assertEqual(self.calls, [("DOT1", [111, 222])])
+        self.assertEqual((self.row(a)["result_status"], self.row(a)["profit"]), ("won", 0.52))
+        self.assertIsNone(self.row(b)["result_status"])
+
+    def test_failure_is_remembered_without_the_address_and_cleared_by_a_success(self):
+        self.trade(111)
+
+        class Boom(Exception):
+            response = types.SimpleNamespace(status_code=503)
+
+        async def bad(*a):
+            raise Boom("wss://secret.example/?otp=ONE-TIME-CODE")
+        O._check_many = bad
+        run(O._settle_open(self.uid, "app", "tok"))
+        when, text = O._settle_problem[self.uid]
+        self.assertEqual(text, "Boom (HTTP 503)")
+        self.assertNotIn("ONE-TIME", text)
+
+        async def good(*a):
+            self.calls.append(1)
+            return []
+        O._check_many = good
+        run(O._settle_open(self.uid, "app", "tok"))                  # within SETTLE_EVERY: the automatic check waits
+        self.assertEqual(self.calls, [])
+        run(O._settle_open(self.uid, "app", "tok", force=True))      # a manual check is never throttled
+        self.assertEqual(self.calls, [1])
+        self.assertNotIn(self.uid, O._settle_problem)
+
+    def test_release_only_touches_own_old_open_trades_and_leaves_profit_empty(self):
+        old, fresh = self.trade(111, age=3600), self.trade(222, age=60)
+        other = mk("admin")["id"]
+        with closing(O.db()) as con:
+            theirs = con.insert("INSERT INTO opt_trades(user_id,account_id,account_type,symbol,strategy,contract_type,stake,source,status,contract_id,created_at) "
+                                "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (other, "DOT9", "demo", "v10", "calm", "ACCU", 1.0, "auto", "placed", "333", int(time.time()) - 7200))
+            con.commit()
+        self.assertEqual(O._release(self.uid), 1)
+        self.assertEqual((self.row(old)["result_status"], self.row(old)["profit"]), ("unverified", None))
+        self.assertIsNone(self.row(fresh)["result_status"])
+        self.assertIsNone(self.row(theirs)["result_status"])
+        with closing(O.db()) as con:
+            st = O._stats(con, self.uid, "DOT1", dict(L.DEFAULTS), {}, int(time.time()))
+        self.assertEqual(st["open_n"], 1)                            # only the fresh one still counts as open
+
+
 if __name__ == "__main__":
     unittest.main()

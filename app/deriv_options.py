@@ -55,6 +55,9 @@ CANDLE_BARS = 400            # M1 candles read for a live signal
 BACKTEST_BARS = 5000         # M1 candles read for a backtest (Deriv's per-request ceiling)
 PAYOUT_RATIO_ASSUMED = float(os.environ.get("DERIV_OPT_PAYOUT_RATIO", "0.85"))     # only for the offline backtest
 _locks: dict = {}
+SETTLE_EVERY = 45               # seconds between automatic result checks per member (a manual check is never throttled)
+_last_settle: dict = {}         # user id -> when the automatic check last ran
+_settle_problem: dict = {}      # user id -> (when, short text) while Deriv could not be asked about the open contracts; no URLs or codes in it
 
 
 def on() -> bool:
@@ -223,11 +226,13 @@ async def _buy(app_id, token, account_id, code, contract: dict, max_price: float
     raise RuntimeError("Deriv refused the purchase")
 
 
-async def _check_contract(app_id, token, account_id, cid: int):
-    url = await DT._otp_url(app_id, token, account_id)
-    async with websockets.connect(url, open_timeout=15) as ws:
-        resp = await asyncio.wait_for(deriv._request(ws, {"proposal_open_contract": 1, "contract_id": cid},
-                                                     expect="proposal_open_contract"), timeout=20)
+def _why(e: Exception) -> str:
+    """A short, safe description of a failed Deriv call: the HTTP status when there is one, never the address (it holds a one-time code)."""
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    return f"{type(e).__name__}" + (f" (HTTP {code})" if code else "")
+
+
+def _contract_result(resp: dict):
     c = resp.get("proposal_open_contract") or {}
     status = str(c.get("status") or "").lower()
     closed = bool(c.get("is_sold")) or status in ("won", "lost", "sold")
@@ -237,27 +242,62 @@ async def _check_contract(app_id, token, account_id, cid: int):
     return closed and profit is not None, profit, status
 
 
-async def _settle_open(uid: int, app_id: str, token: str) -> None:
-    """Asks Deriv about every open contract of this member and stores the results (read-only on Deriv's side)."""
+async def _check_many(app_id, token, account_id, contract_ids: list) -> list:
+    """Asks Deriv about several contracts of ONE account over ONE connection (one one-time address instead of one per contract).
+    Returns [(contract id, closed, profit, status)]. A contract Deriv cannot answer for is left out; a failed connection raises."""
+    url = await DT._otp_url(app_id, token, account_id)
+    out = []
+    async with websockets.connect(url, open_timeout=15) as ws:
+        for cid in contract_ids:
+            try:
+                resp = await asyncio.wait_for(deriv._request(ws, {"proposal_open_contract": 1, "contract_id": cid},
+                                                             expect="proposal_open_contract"), timeout=20)
+            except PermissionError:
+                raise
+            except Exception as e:
+                print(f"[deriv-options] contract check failed: {_why(e)}", flush=True)
+                continue
+            closed, profit, status = _contract_result(resp)
+            out.append((cid, closed, profit, status))
+    return out
+
+
+async def _settle_open(uid: int, app_id: str, token: str, force: bool = False) -> None:
+    """Asks Deriv about every open contract of this member and stores the results (read-only on Deriv's side).
+    Automatic checks run at most every SETTLE_EVERY seconds. If Deriv cannot be asked, the reason is kept for the page."""
+    now = _now()
+    if not force and now - _last_settle.get(uid, 0) < SETTLE_EVERY:
+        return
+    _last_settle[uid] = now
     with closing(db()) as con:
         rows = con.execute("SELECT id, account_id, contract_id FROM opt_trades WHERE user_id=? AND status='placed' AND result_status IS NULL "
                            "ORDER BY id LIMIT 10", (uid,)).fetchall()
+    by_acct: dict = {}
     for r in rows:
         try:
-            cid = int(r["contract_id"])
+            by_acct.setdefault(r["account_id"], {})[int(r["contract_id"])] = r["id"]
         except (TypeError, ValueError):
             continue
+    failed = None
+    for account_id, ids in by_acct.items():
         try:
-            closed, profit, status = await _check_contract(app_id, token, r["account_id"], cid)
+            results = await _check_many(app_id, token, account_id, list(ids))
         except PermissionError:
             raise
         except Exception as e:
-            print(f"[deriv-options] settle failed: {type(e).__name__}", flush=True)
+            failed = _why(e)
+            print(f"[deriv-options] settle failed: {failed}", flush=True)
             continue
-        if closed:
-            with closing(db()) as con:
-                con.execute("UPDATE opt_trades SET result_status=?, profit=?, closed_at=? WHERE id=?", (status or "closed", profit, _now(), r["id"]))
-                con.commit()
+        for cid, closed, profit, status in results:
+            if closed:
+                with closing(db()) as con:
+                    con.execute("UPDATE opt_trades SET result_status=?, profit=?, closed_at=? WHERE id=?",
+                                (status or "closed", profit, _now(), ids[cid]))
+                    con.commit()
+    if failed:
+        _settle_problem[uid] = (_now(), failed)
+    else:
+        _settle_problem.pop(uid, None)
 
 
 # ---------------------------------------------------------------- placing one trade (shared by manual and auto)
@@ -492,6 +532,7 @@ async def me(request):
         "session": {"on": bool(row and row["auto_on"]), "ends": (row or {}).get("session_ends"), "account_id": (row or {}).get("account_id"),
                     "account_type": (row or {}).get("account_type"), "note": (row or {}).get("last_note"), "pnl": st["session_pnl"]},
         "today": {k: st[k] for k in ("today_pnl", "today_n", "open_n", "open_stake", "consec_losses")},
+        "settle_problem": (_settle_problem.get(user["id"]) or (0, None))[1] if now - (_settle_problem.get(user["id"]) or (0, None))[0] < 900 else None,
         "strategies": [{"key": k, **v} for k, v in L.STRATEGIES.items()],
         "symbols": [{"key": k, "name": INSTRUMENTS[k][1]} for k in L.SYMBOLS], "durations": list(L.DURATIONS), "growth_rates": list(L.GROWTH_RATES),
         "caps": {"max_stake": DT.MAX_STAKE, "mg_mult": [L.MG_MIN_MULT, L.MG_MAX_MULT], "mg_steps": L.MG_MAX_STEPS, "min_n": L.MIN_N,
@@ -582,11 +623,30 @@ async def check_trades(request):
     _need_page(user)
     app_id, token = DT._session(user)
     try:
-        await _settle_open(user["id"], app_id, token)
+        await _settle_open(user["id"], app_id, token, force=True)
     except PermissionError:
         DT._drop_token(user["id"])
         raise HTTPException(409, "Your Deriv connection has expired. Tap Connect Deriv, then check again.")
     return await my_trades(request)
+
+
+def _release(uid: int) -> int:
+    with closing(db()) as con:
+        cur = con.execute("UPDATE opt_trades SET result_status='unverified', closed_at=? WHERE user_id=? AND status='placed' "
+                          "AND result_status IS NULL AND created_at<?", (_now(), uid, _now() - 600))
+        n = cur.rowcount or 0
+        if n:
+            _event(con, uid, "release", f"{n} open trade(s) whose result could not be read were released by you. Check their result in your Deriv account.")
+        con.commit()
+    return n
+
+
+async def release_trades(request):
+    """The member's own records only, nothing is sent to Deriv: stop counting open trades whose result TradeLens cannot read.
+    They stay in the list as 'unverified' with no profit figure, so the daily and session totals are not guessed."""
+    user = auth.require_user(request)
+    _need_page(user)
+    return JSONResponse({"released": _release(user["id"])})
 
 
 # ---------------------------------------------------------------- AutoTrading loop
@@ -773,6 +833,7 @@ routes = [
     Route("/api/options/trade", trade, methods=["POST"]),
     Route("/api/options/trades", my_trades, methods=["GET"]),
     Route("/api/options/trades/check", check_trades, methods=["POST"]),
+    Route("/api/options/trades/release", release_trades, methods=["POST"]),
     Route("/api/options/admin", admin_set, methods=["POST"]),
     Route("/api/options/admin/backtest", admin_backtest, methods=["POST"]),
 ]
