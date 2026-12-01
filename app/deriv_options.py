@@ -247,6 +247,36 @@ def _backing_off() -> bool:
     return _now() < _backoff["until"]
 
 
+_DIAG_HEADERS = ("retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "ratelimit-limit",
+                 "ratelimit-remaining", "ratelimit-reset", "server", "cf-ray", "cf-mitigated", "content-type")
+
+
+def _diag(stage: str, e: Exception) -> None:
+    """Writes ONE log line saying where a Deriv call was refused and what Deriv said (status, rate-limit headers, the start of its reply).
+    Read-only and safe: it never prints the connection address (it holds a one-time code), the token or any request header."""
+    resp = getattr(e, "response", None)
+    headers = getattr(resp, "headers", None) or getattr(e, "headers", None)
+    seen = []
+    try:
+        for k in _DIAG_HEADERS:
+            v = headers.get(k) if headers is not None else None
+            if v:
+                seen.append(f"{k}={str(v)[:60]}")
+    except Exception:
+        pass
+    body = getattr(resp, "body", None)
+    if body is None and hasattr(resp, "text"):
+        try:
+            body = resp.text
+        except Exception:
+            body = None
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", "replace")
+    body = " ".join(str(body or "").split())[:160]
+    status = getattr(resp, "status_code", None) or getattr(e, "status_code", None)
+    print(f"[deriv-options] refused at {stage}: {type(e).__name__} status={status} headers[{', '.join(seen) or 'none'}] body[{body}]", flush=True)
+
+
 async def _closes_cached(code: str) -> list:
     hit = _closes_cache.get(code)
     if hit and _now() - hit[0] < CLOSES_TTL:
@@ -269,20 +299,35 @@ def _contract_result(resp: dict):
 async def _check_many(app_id, token, account_id, contract_ids: list) -> list:
     """Asks Deriv about several contracts of ONE account over ONE connection (one one-time address instead of one per contract).
     Returns [(contract id, closed, profit, status)]. A contract Deriv cannot answer for is left out; a failed connection raises."""
-    url = await DT._otp_url(app_id, token, account_id)
+    try:
+        url = await DT._otp_url(app_id, token, account_id)
+    except PermissionError:
+        raise
+    except Exception as e:
+        _diag("one-time code request", e)
+        raise
     out = []
-    async with websockets.connect(url, open_timeout=15) as ws:
-        for cid in contract_ids:
-            try:
-                resp = await asyncio.wait_for(deriv._request(ws, {"proposal_open_contract": 1, "contract_id": cid},
-                                                             expect="proposal_open_contract"), timeout=20)
-            except PermissionError:
-                raise
-            except Exception as e:
-                print(f"[deriv-options] contract check failed: {_why(e)}", flush=True)
-                continue
-            closed, profit, status = _contract_result(resp)
-            out.append((cid, closed, profit, status))
+    entered = False
+    try:
+        async with websockets.connect(url, open_timeout=15) as ws:
+            entered = True
+            for cid in contract_ids:
+                try:
+                    resp = await asyncio.wait_for(deriv._request(ws, {"proposal_open_contract": 1, "contract_id": cid},
+                                                                 expect="proposal_open_contract"), timeout=20)
+                except PermissionError:
+                    raise
+                except Exception as e:
+                    print(f"[deriv-options] contract check failed: {_why(e)}", flush=True)
+                    continue
+                closed, profit, status = _contract_result(resp)
+                out.append((cid, closed, profit, status))
+    except PermissionError:
+        raise
+    except Exception as e:
+        if not entered:
+            _diag("connection handshake", e)
+        raise
     return out
 
 

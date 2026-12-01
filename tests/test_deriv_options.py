@@ -311,5 +311,42 @@ class Settle(unittest.TestCase):
         self.assertEqual(st["open_n"], 1)                            # only the fresh one still counts as open
 
 
+class Diag(unittest.TestCase):
+    """The refusal log line says where and why Deriv refused, and never contains the one-time address or a token."""
+    def run_diag(self, exc):
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            O._diag("connection handshake", exc)
+        return buf.getvalue()
+
+    def test_status_headers_and_body_are_logged(self):
+        class H(dict):
+            def get(self, k, d=None):
+                return dict.get(self, k, d)
+        class R:
+            status_code = 429
+            headers = H({"retry-after": "30", "server": "cloudflare", "authorization": "Bearer SECRET"})
+            body = b"Too   many\nrequests"
+        class E(Exception):
+            response = R()
+        out = self.run_diag(E())
+        self.assertIn("status=429", out)
+        self.assertIn("retry-after=30", out)
+        self.assertIn("server=cloudflare", out)
+        self.assertIn("body[Too many requests]", out)
+        self.assertIn("connection handshake", out)
+        self.assertNotIn("SECRET", out)                      # only listed headers are ever printed
+
+    def test_address_in_the_error_text_is_not_printed(self):
+        out = self.run_diag(RuntimeError("wss://ws.example/websockets/v3?otp=ONETIMECODE failed"))
+        self.assertNotIn("ONETIMECODE", out)
+        self.assertIn("RuntimeError", out)
+
+    def test_no_response_does_not_crash(self):
+        self.assertIn("headers[none]", self.run_diag(ValueError("x")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,3 +14,10 @@ The logs showed `settle failed: InvalidStatus (HTTP 429)`: Deriv refuses new con
 - Result checks run at most every 60 s, and only when a trade is open.
 - After any 429 every Deriv call from this feature pauses for 120 s (`BACKOFF_SECS`), then resumes on its own. A manual Refresh results during the pause answers "wait a minute".
 - Other errors do not start a pause. Rules, limits and the edge check are unchanged.
+
+## Refusal diagnostics
+
+When Deriv refuses the one-time code request or the connection handshake while results are read, one log line is written:
+`[deriv-options] refused at <stage>: <ExceptionName> status=<code> headers[retry-after=..., ...] body[<first 160 chars>]`.
+Only a fixed list of rate-limit headers is printed. The connection address (it holds a one-time code), the token and request headers are never logged.
+Search Render logs for `refused at` to see which step is refused and what Deriv says (for example a Retry-After value).
