@@ -21,3 +21,10 @@ When Deriv refuses the one-time code request or the connection handshake while r
 `[deriv-options] refused at <stage>: <ExceptionName> status=<code> headers[retry-after=..., ...] body[<first 160 chars>]`.
 Only a fixed list of rate-limit headers is printed. The connection address (it holds a one-time code), the token and request headers are never logged.
 Search Render logs for `refused at` to see which step is refused and what Deriv says (for example a Retry-After value).
+
+## Burst limit (what the diagnostic found)
+
+Deriv's connection step answered `429 RateLimit` with `Retry-After: 1` (via Cloudflare): a short burst limit, not a long ban.
+- A result check that gets this refusal now waits the hinted time (+0.5 s, at most 5 s) and tries again, up to 3 times.
+- The pause after a 429 follows Retry-After (5x, at least 15 s, at most 120 s) instead of always 120 s.
+- Price-history connections are spaced 0.4 s apart so a cycle over ten symbols is no longer a burst.

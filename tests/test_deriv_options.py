@@ -348,5 +348,67 @@ class Diag(unittest.TestCase):
         self.assertIn("headers[none]", self.run_diag(ValueError("x")))
 
 
+class Retry(unittest.TestCase):
+    """A short Deriv refusal (429 with Retry-After) is waited out, and the pause after a 429 follows Deriv's own hint."""
+    def setUp(self):
+        self.saved = (O._check_once, asyncio.sleep)
+        self.slept = []
+
+        async def fast(sec):
+            self.slept.append(sec)
+        O.asyncio.sleep = fast
+
+    def tearDown(self):
+        O._check_once = self.saved[0]
+        O.asyncio.sleep = self.saved[1]
+        O._backoff["until"] = 0
+
+    def too_many(self, after="1"):
+        class E(Exception):
+            response = types.SimpleNamespace(status_code=429, headers={"retry-after": after})
+        return E("x")
+
+    def test_one_refusal_is_retried_and_succeeds(self):
+        n = []
+
+        async def once(*a):
+            n.append(1)
+            if len(n) == 1:
+                raise self.too_many()
+            return [(1, True, 1.01, "sold")]
+        O._check_once = once
+        out = asyncio.run(O._check_many("a", "t", "acct", [1]))
+        self.assertEqual(out, [(1, True, 1.01, "sold")])
+        self.assertEqual((len(n), self.slept), (2, [1.5]))
+
+    def test_gives_up_after_three_tries_and_other_errors_are_not_retried(self):
+        n = []
+
+        async def always(*a):
+            n.append(1)
+            raise self.too_many("2")
+        O._check_once = always
+        with self.assertRaises(Exception):
+            asyncio.run(O._check_many("a", "t", "acct", [1]))
+        self.assertEqual(len(n), 3)
+
+        m = []
+
+        async def other(*a):
+            m.append(1)
+            raise RuntimeError("boom")
+        O._check_once = other
+        with self.assertRaises(RuntimeError):
+            asyncio.run(O._check_many("a", "t", "acct", [1]))
+        self.assertEqual(len(m), 1)
+
+    def test_pause_follows_retry_after_with_a_floor(self):
+        O._note_limit(self.too_many("1"))
+        self.assertTrue(15 - 2 <= O._backoff["until"] - O._now() <= 15 + 2)
+        O._backoff["until"] = 0
+        O._note_limit(self.too_many("60"))
+        self.assertTrue(O._backoff["until"] - O._now() <= O.BACKOFF_SECS + 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,9 +58,13 @@ _locks: dict = {}
 SETTLE_EVERY = 60               # seconds between automatic result checks per member (a manual check is never throttled)
 _last_settle: dict = {}         # user id -> when the automatic check last ran
 CLOSES_TTL = 55                 # candles are 1-minute: asking Deriv for them every 20 s only wastes connections
+HANDSHAKE_TRIES = 3             # connection attempts for one result check when Deriv answers 429
+BACKOFF_MIN = 15               # shortest pause after a 429 that came with a Retry-After
 BACKOFF_SECS = 120              # how long to stop asking Deriv after it answers 429 (too many requests)
 _closes_cache: dict = {}        # symbol code -> (when, closes)
 _backoff = {"until": 0}
+WS_GAP = 0.4                   # seconds between price-history connections: ten at once trip Deriv's burst limit
+_ws_last = {"t": 0.0}
 _settle_problem: dict = {}      # user id -> (when, short text) while Deriv could not be asked about the open contracts; no URLs or codes in it
 
 
@@ -236,11 +240,22 @@ def _why(e: Exception) -> str:
     return f"{type(e).__name__}" + (f" (HTTP {code})" if code else "")
 
 
+def _retry_after(e: Exception) -> float:
+    """Seconds Deriv asked us to wait (its Retry-After header), 0 when it did not say."""
+    try:
+        h = getattr(getattr(e, "response", None), "headers", None)
+        return max(0.0, min(float(h.get("retry-after") or h.get("Retry-After") or 0), 60.0)) if h is not None else 0.0
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
 def _note_limit(e: Exception) -> None:
-    """Deriv answers HTTP 429 when it is asked too often. Stop asking for a while instead of making it worse."""
+    """Deriv answers HTTP 429 when it is asked too often. Stop asking for a while instead of making it worse.
+    The pause follows Deriv's own Retry-After (with a floor), and never exceeds BACKOFF_SECS."""
     if getattr(getattr(e, "response", None), "status_code", None) == 429:
-        _backoff["until"] = _now() + BACKOFF_SECS
-        print(f"[deriv-options] Deriv said too many requests (429): pausing its calls for {BACKOFF_SECS} s", flush=True)
+        secs = BACKOFF_SECS if not _retry_after(e) else int(min(BACKOFF_SECS, max(BACKOFF_MIN, _retry_after(e) * 5)))
+        _backoff["until"] = _now() + secs
+        print(f"[deriv-options] Deriv said too many requests (429): pausing its calls for {secs} s", flush=True)
 
 
 def _backing_off() -> bool:
@@ -281,6 +296,10 @@ async def _closes_cached(code: str) -> list:
     hit = _closes_cache.get(code)
     if hit and _now() - hit[0] < CLOSES_TTL:
         return hit[1]
+    gap = WS_GAP - (time.monotonic() - _ws_last["t"])
+    _ws_last["t"] = time.monotonic() + max(gap, 0)           # claim the slot first so concurrent users queue behind each other
+    if gap > 0:
+        await asyncio.sleep(gap)
     closes = await _closes(code, CANDLE_BARS)
     _closes_cache[code] = (_now(), closes)
     return closes
@@ -298,7 +317,22 @@ def _contract_result(resp: dict):
 
 async def _check_many(app_id, token, account_id, contract_ids: list) -> list:
     """Asks Deriv about several contracts of ONE account over ONE connection (one one-time address instead of one per contract).
-    Returns [(contract id, closed, profit, status)]. A contract Deriv cannot answer for is left out; a failed connection raises."""
+    Returns [(contract id, closed, profit, status)]. A contract Deriv cannot answer for is left out; a failed connection raises.
+    Deriv sometimes refuses the connection for a second or so (a burst limit, HTTP 429 with Retry-After): wait that long and try once more."""
+    for attempt in range(HANDSHAKE_TRIES):
+        try:
+            return await _check_once(app_id, token, account_id, contract_ids)
+        except PermissionError:
+            raise
+        except Exception as e:
+            wait = _retry_after(e)
+            if getattr(getattr(e, "response", None), "status_code", None) != 429 or attempt == HANDSHAKE_TRIES - 1:
+                raise
+            await asyncio.sleep(min(max(wait, 1.0) + 0.5, 5.0))
+    return []
+
+
+async def _check_once(app_id, token, account_id, contract_ids: list) -> list:
     try:
         url = await DT._otp_url(app_id, token, account_id)
     except PermissionError:
