@@ -123,7 +123,7 @@ function card(s){
   }
   if(s.entry!==undefined){
     const lv=el('div','lv');[['Entry (near market)',s.entry],['Stop',s.stop],['Target ('+s.rr+'R)',s.target]].forEach(([n,v])=>{const d=el('div');d.append(el('small','',n),el('b','',px(s,v)));lv.append(d)});c.append(lv);
-    {const ch=el('div','mut','Loading chart...');c.append(ch);sigChartLoad(ch,'/api/signals/'+s.id+'/chart',s.id,u=>api(u))}
+    c.append(sigChartPanel(s.id,'/api/signals/'+s.id+'/chart',u=>api(u),s.status==='open'&&s.actionable?s.expires_at:0));
     c.append(el('div','mut',btText(s.bt)));
     if(s.risk_notes)c.append(el('div','mut','Risk notes: '+s.risk_notes+'.'));
     if(s.status==='open'){

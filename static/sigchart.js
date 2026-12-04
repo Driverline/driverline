@@ -44,8 +44,7 @@ function svg(v){
 }
 function mk(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 window.sigChart=function(v){
-  var box=mk('div','sigchart');box.style.cssText='margin-top:12px;border-top:1px solid #16305f;padding-top:10px';
-  var h=mk('div','','What this signal is saying');h.style.cssText='font-weight:700;margin-bottom:8px';box.append(h);
+  var box=mk('div','sigchart');
   if(!v||!v.available){var m=mk('div','mut',(v&&v.message)||'The chart is not available right now.');box.append(m);return box}
   var meta=mk('div','mut',v.setup+' · '+v.tf_label+' candles');meta.style.marginBottom='6px';box.append(meta);
   if(v.chips&&v.chips.length){var r=mk('div');r.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px';
@@ -63,13 +62,31 @@ window.sigChart=function(v){
   var n=mk('div','mut',v.note);n.style.cssText='margin-top:8px;font-size:12px';box.append(n);
   return box
 };
-/* load the picture into a holder; cached for a minute so list refreshes do not ask again */
-var CACHE={};
-window.sigChartLoad=function(holder,url,id,getJson){
-  var hit=CACHE[id];
-  if(hit&&Date.now()-hit.t<60000){holder.replaceWith(window.sigChart(hit.v));return}
-  holder.textContent='Loading chart...';
-  getJson(url).then(function(v){CACHE[id]={t:Date.now(),v:v};holder.replaceWith(window.sigChart(v))},
-    function(){holder.replaceWith(window.sigChart({available:false,message:'The chart could not be loaded. The levels above are still correct.'}))});
+/* The chart as a panel: a Hide / Show button (the choice is remembered while the page is open), the time left to enter, and the picture.
+   The picture is kept in memory, so the Signals page rebuilding its list every minute repaints it at once instead of flashing it away. */
+var CACHE={},OPEN={};
+function leftText(exp){var m=Math.ceil((exp-Date.now()/1000)/60);return m>1?'Valid for about '+m+' more minutes':m>0?'Valid for about 1 more minute':'No longer fresh enough to enter'}
+window.sigChartPanel=function(id,url,getJson,expires){
+  var w=mk('div','sigpanel');w.style.cssText='margin-top:12px;border-top:1px solid #16305f;padding-top:10px';
+  var bar=mk('div');bar.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:10px';
+  var ttl=mk('div','','What this signal is saying');ttl.style.fontWeight='700';
+  var btn=mk('button','ghost');btn.style.cssText='width:auto;padding:6px 12px;font-size:14px;margin:0';
+  bar.append(ttl,btn);w.append(bar);
+  var val=null;
+  if(expires){val=mk('div','mut');val.style.cssText='margin-top:6px;font-size:13px';w.append(val)}
+  var body=mk('div');w.append(body);
+  function tick(){if(val)val.textContent=leftText(expires)+'. Take your time with the chart, then decide.'}
+  if(val){tick();var iv=setInterval(function(){if(!document.body.contains(w)){clearInterval(iv);return}tick()},20000)}
+  function paint(v){body.textContent='';body.append(window.sigChart(v))}
+  function load(){
+    var hit=CACHE[id];
+    if(hit){paint(hit.v)}else{body.textContent='Loading chart...';body.className='mut'}
+    if(hit&&Date.now()-hit.t<180000)return;                        /* fresh enough: no request */
+    getJson(url).then(function(v){CACHE[id]={t:Date.now(),v:v};body.className='';paint(v)},
+      function(){if(!hit){body.className='';paint({available:false,message:'The chart could not be loaded. The levels above are still correct.'})}});
+  }
+  function sync(){var o=OPEN[id]!==false;btn.textContent=o?'Hide chart':'Show chart';body.hidden=!o;if(o)load()}
+  btn.onclick=function(){OPEN[id]=OPEN[id]===false;sync()};
+  sync();return w
 };
 })();

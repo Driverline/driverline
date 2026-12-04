@@ -86,8 +86,7 @@ async function showSignal(){
     row(body,'Opened by you',x.opened?'Yes':'No');
     if(x.entry!=null){row(body,'Entry',x.entry);row(body,'Stop',x.stop);row(body,'Target',x.target);if(x.rr!=null)row(body,'Reward : risk',x.rr);
       if(x.risk_notes)msg.textContent=x.risk_notes
-      const ch=document.createElement('div');ch.className='mut';$('sig_c').textContent='';$('sig_c').append(ch);
-      sigChartLoad(ch,'signals/'+x.id+'/chart',x.id,u=>api(u))}
+      $('sig_c').textContent='';$('sig_c').append(sigChartPanel(x.id,'signals/'+x.id+'/chart',u=>api(u),x.status==='open'&&x.actionable?x.expires_at:0))}
     else msg.textContent='The levels appear once you open this setup on TradeLens. Opening uses your signals allowance, as on the website.';
     card.hidden=false;
   }catch(e){}
