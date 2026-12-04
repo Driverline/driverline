@@ -444,12 +444,30 @@ async def events(request):
     return JSONResponse({"ok": True})
 
 
+async def signal_chart_view(request):
+    """GET with the Bearer token: the picture behind one signal, read-only, under the same rule as the levels (opened, or finished)."""
+    if not enabled():
+        return NOT_FOUND
+    u, _ = require_connect_user(request)
+    from . import signal_feed as F, signal_chart
+    sid, now = request.path_params["sid"], int(time.time())
+    with closing(F.db()) as con:
+        row = con.execute("SELECT * FROM signals WHERE id=?", (sid,)).fetchone()
+        if not row:
+            return NOT_FOUND
+        opened = bool(con.execute("SELECT 1 FROM signal_opens WHERE user_id=? AND signal_id=?", (u["id"], sid)).fetchone())
+    if not signal_chart.allowed(dict(row), opened, now):
+        return JSONResponse({"detail": "Open the setup first to see its chart."}, status_code=403)
+    return JSONResponse(await signal_chart.build(dict(row)))
+
+
 routes = [Route("/api/connect/v1/session", session, methods=["POST"]),
           Route("/api/connect/v1/link", link, methods=["POST"]),
           Route("/api/connect/v1/unlink", unlink, methods=["POST"]),
           Route("/api/connect/v1/me", me, methods=["GET"]),
           Route("/api/connect/v1/entitlements", entitlements, methods=["GET"]),
           Route("/api/connect/v1/signals", signals, methods=["GET"]),
+          Route("/api/connect/v1/signals/{sid:int}/chart", signal_chart_view, methods=["GET"]),
           Route("/api/connect/v1/mt5", mt5, methods=["GET"]),
           Route("/api/connect/v1/auto", auto, methods=["GET"]),
           Route("/api/connect/v1/events", events, methods=["POST"])]

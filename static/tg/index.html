@@ -7,6 +7,7 @@
 <meta name="theme-color" content="#040a1b">
 <link rel="stylesheet" href="/theme.css">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="/sigchart.js"></script>
 <style>.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:700;border:1px solid var(--line);color:var(--mut)}.pill.on{background:var(--grad);color:#02122c;border-color:transparent}
 .kv b{font-variant-numeric:tabular-nums}a.btn{display:block;text-align:center;padding:13px;border-radius:12px;background:var(--grad);color:#02122c;text-decoration:none;font-weight:700;margin-top:10px}</style>
 </head>
@@ -27,7 +28,7 @@
 </div>
 
 <div id="dash" hidden>
-<div class="card" id="sig" hidden><h2 id="sig_t"></h2><div id="sig_b"></div><div id="sig_m" class="mut"></div>
+<div class="card" id="sig" hidden><h2 id="sig_t"></h2><div id="sig_b"></div><div id="sig_m" class="mut"></div><div id="sig_c"></div>
 <a class="btn" id="sig_open" target="_blank" rel="noopener">Open this setup on TradeLens</a></div>
 <div class="card"><h2>Your account</h2>
 <div class="kv"><span>Account</span><b id="d_email"></b></div>
@@ -84,7 +85,9 @@ async function showSignal(){
     row(body,'Status',x.actionable?'Open until '+new Date(x.expires_at*1000).toLocaleString():x.status);
     row(body,'Opened by you',x.opened?'Yes':'No');
     if(x.entry!=null){row(body,'Entry',x.entry);row(body,'Stop',x.stop);row(body,'Target',x.target);if(x.rr!=null)row(body,'Reward : risk',x.rr);
-      if(x.risk_notes)msg.textContent=x.risk_notes}
+      if(x.risk_notes)msg.textContent=x.risk_notes
+      const ch=document.createElement('div');ch.className='mut';$('sig_c').textContent='';$('sig_c').append(ch);
+      sigChartLoad(ch,'signals/'+x.id+'/chart',x.id,u=>api(u))}
     else msg.textContent='The levels appear once you open this setup on TradeLens. Opening uses your signals allowance, as on the website.';
     card.hidden=false;
   }catch(e){}

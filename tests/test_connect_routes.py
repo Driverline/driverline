@@ -101,8 +101,8 @@ class RouteTests(unittest.TestCase):
         for fn in (connect.session, connect.link, connect.unlink, connect.me, connect.entitlements, connect.events):
             self.assertEqual(call(fn, {"init_data": sign(1)})[0], 404, fn.__name__)
 
-    def test_routes_list_has_the_nine_paths(self):
-        self.assertEqual({r.path for r in connect.routes}, {f"/api/connect/v1/{x}" for x in ("session", "link", "unlink", "me", "entitlements", "signals", "mt5", "auto", "events")})
+    def test_routes_list_has_the_ten_paths(self):
+        self.assertEqual({r.path for r in connect.routes}, {f"/api/connect/v1/{x}" for x in ("session", "link", "unlink", "me", "entitlements", "signals", "signals/{sid:int}/chart", "mt5", "auto", "events")})
 
     # ---- session
     def test_unlinked_telegram_user_gets_linked_false_and_no_token(self):

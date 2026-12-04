@@ -441,6 +441,21 @@ async def open_signal(request):
     return JSONResponse(out)
 
 
+async def chart(request):
+    """Read-only picture of a signal (candles, the setup's lines, entry/stop/target). Same access rule as the levels themselves."""
+    from . import signal_chart
+    user, sid = auth.require_user(request), request.path_params["sid"]
+    now = int(time.time())
+    with closing(db()) as con:
+        row = con.execute("SELECT * FROM signals WHERE id=?", (sid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Signal not found")
+        opened = bool(con.execute("SELECT 1 FROM signal_opens WHERE user_id=? AND signal_id=?", (user["id"], sid)).fetchone())
+    if not signal_chart.allowed(dict(row), opened, now):
+        raise HTTPException(403, "Open the setup first to see its chart.")
+    return JSONResponse(await signal_chart.build(dict(row)))
+
+
 async def execute_signal(request):
     """The member clicked "Open trade". Queues one order for THEIR OWN EA, with the stop and target attached.
     Lot size 0 or empty means the symbol's minimum lot, which the EA looks up."""
@@ -575,6 +590,7 @@ routes = [
     Route("/api/signals/record", record, methods=["GET"]),
     Route("/api/signals/limit", set_limit, methods=["POST"]),
     Route("/api/signals/notify", notify_prefs, methods=["GET", "POST"]),
+    Route("/api/signals/{sid:int}/chart", chart, methods=["GET"]),
     Route("/api/signals/{sid:int}/open", open_signal, methods=["POST"]),
     Route("/api/signals/{sid:int}/execute", execute_signal, methods=["POST"]),
 ]
