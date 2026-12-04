@@ -8,6 +8,7 @@ CONNECT_ALERTS_ALSO=1 Telegram keeps its own record (connect_alert_sent) and own
 alert IN ADDITION to web push, and web push is never affected (signal_notifs is only read, not written, in that mode). The text never contains
 trade levels; it points back to TradeLens, exactly like the web push. Nothing here changes any existing function or table.
 """
+import json
 import os
 from contextlib import closing
 from datetime import datetime, timezone
@@ -24,7 +25,44 @@ def also() -> bool:
     return os.environ.get("CONNECT_ALERTS_ALSO") == "1"
 
 
-def _send(chat_id: int, text: str, signal_id: int = None) -> bool:
+def images_on() -> bool:
+    """The preview picture (no levels) goes with the alert only when CONNECT_ALERT_IMAGE=1."""
+    return os.environ.get("CONNECT_ALERT_IMAGE") == "1"
+
+
+_photo_ids: dict = {}      # signal id -> Telegram file_id, so the picture is uploaded once and then reused for every member
+
+
+def _send_photo(chat_id: int, text: str, signal_id: int, image: bytes, markup) -> bool:
+    """The alert as a picture with the same text as caption and the same button. False on any problem, and the caller falls back to plain text."""
+    from . import connect
+    data = {"chat_id": str(chat_id), "caption": text[:1000]}
+    if markup:
+        data["reply_markup"] = json.dumps(markup)
+    fid = _photo_ids.get(signal_id)
+    try:
+        if fid:
+            data["photo"] = fid
+            r = httpx.post(f"https://api.telegram.org/bot{connect._bot_token()}/sendPhoto", data=data, timeout=15.0)
+        else:
+            r = httpx.post(f"https://api.telegram.org/bot{connect._bot_token()}/sendPhoto", data=data,
+                           files={"photo": ("setup.png", image, "image/png")}, timeout=20.0)
+    except httpx.HTTPError as e:
+        print(f"[connect-alerts] photo failed: {type(e).__name__}", flush=True)
+        return False
+    if r.status_code != 200:
+        return False
+    if not fid:
+        try:
+            _photo_ids[signal_id] = r.json()["result"]["photo"][-1]["file_id"]
+            if len(_photo_ids) > 200:
+                _photo_ids.pop(next(iter(_photo_ids)))
+        except Exception:
+            pass
+    return True
+
+
+def _send(chat_id: int, text: str, signal_id: int = None, image: bytes = None) -> bool:
     """True when Telegram accepted the message. A member who blocked the bot is simply skipped. The URL (it holds the token) is never logged."""
     from . import connect
     body = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
@@ -33,6 +71,8 @@ def _send(chat_id: int, text: str, signal_id: int = None) -> bool:
         if signal_id:                                                 # the Mini App shows this one signal's card first
             url += ("&" if "?" in url else "?") + f"s={int(signal_id)}"
         body["reply_markup"] = {"inline_keyboard": [[{"text": "Open TradeLens", "web_app": {"url": url}}]]}
+    if image and signal_id and _send_photo(chat_id, text, signal_id, image, body.get("reply_markup")):
+        return True
     try:
         r = httpx.post(f"https://api.telegram.org/bot{connect._bot_token()}/sendMessage", json=body, timeout=10.0)
     except httpx.HTTPError as e:
@@ -42,8 +82,9 @@ def _send(chat_id: int, text: str, signal_id: int = None) -> bool:
 
 
 def notify_new(signal_ids: list, sender=None) -> int:
-    from . import connect, credits, push
+    from . import connect, credits, push, signal_image
     from . import signal_feed as F
+    pics: dict = {}
     connect.db().close()      # makes sure the link table exists
     sender, sent, both = sender or _send, 0, also()
     now = datetime.now(timezone.utc)
@@ -75,8 +116,13 @@ def notify_new(signal_ids: list, sender=None) -> int:
                 text = (f"{sig['style'].capitalize()} setup: {name}\n"
                         f"{'BUY' if sig['direction'] > 0 else 'SELL'} setup, risk {sig['risk']}. Open TradeLens to see the levels. "
                         "Track and close your trades; never leave them unattended.")
+                img = None
+                if sender is _send and images_on():
+                    if sid not in pics:                      # drawn once per signal, however many members get it
+                        pics[sid] = signal_image.render(sig, name)
+                    img = pics[sid]
                 try:
-                    ok = sender(link["telegram_id"], text, sid) if sender is _send else sender(link["telegram_id"], text)
+                    ok = sender(link["telegram_id"], text, sid, img) if sender is _send else sender(link["telegram_id"], text)
                 except Exception as e:
                     print(f"[connect-alerts] send failed: {type(e).__name__}", flush=True)
                     continue
