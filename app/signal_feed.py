@@ -31,7 +31,10 @@ CFG = {"exec_max_dev_r": 0.5, "min_publish_t": -1.0, "fallback_rr": 1.5, "limit_
        "validated_enabled": False,
        # Instruments with no NEW setups for now (open ones are still tracked). Step Index: its live results on the
        # generic setups are negative. Set to [] in DRIVERLINE_FEED_CONFIG to resume.
-       "paused_instruments": ["step"]}
+       "paused_instruments": ["step"],
+       # Edge filter (see edge_allowed): publish only the setups whose live results show an edge. Set to false in
+       # DRIVERLINE_FEED_CONFIG to go back to publishing every setup that passes the pooled backtest.
+       "edge_filter": True}
 try:
     radar._merge(CFG, json.loads(__import__("os").environ.get("DRIVERLINE_FEED_CONFIG", "{}")))
 except ValueError:
@@ -148,6 +151,33 @@ def risk_rating(setup: str, key: str, style: str, d: int, ctx_d: int, vol_ratio)
     if style == "scalp":
         pts += 1; notes.append("Short trades are more exposed to noise and costs")
     return ("Low" if pts <= 1 else "Medium" if pts == 2 else "High"), notes
+
+
+# ---------------------------------------------------------------- edge filter
+def edge_allowed(key: str, style: str, setup: str, d: int) -> bool:
+    """False for a setup the live results show has no edge. Measured on 29,801 closed signals (8 Oct to 6 Dec 2026):
+    - Scalp range breakout on Boom and Crash trades well only WITH the index's drift (Boom sell, Crash buy: 46.9% hit,
+      +0.38R, positive in all 10 weeks) and loses against it (Boom buy, Crash sell: 28.3% hit, -0.15R).
+    - The same scalp setup on Volatility, Jump and Step indices is a coin flip or worse (30% hit against a 34.4% break-even).
+    - Swing squeeze breakout on the synthetic indices is negative.
+    Forex and gold have their own research and are not touched here. Other setups are left as they were."""
+    if not CFG["edge_filter"] or market(key) != "synthetic":
+        return True
+    if (style, setup) == ("scalp", "range_breakout"):
+        if key.startswith("boom"):
+            return d < 0
+        if key.startswith("crash"):
+            return d > 0
+        return False
+    if (style, setup) == ("swing", "squeeze_breakout"):
+        return False
+    return True
+
+
+def drift_note(key: str, style: str, setup: str) -> str:
+    if CFG["edge_filter"] and (style, setup) == ("scalp", "range_breakout") and key.startswith(("boom", "crash")):
+        return "Trades with this index's drift, the direction where this setup has tested well"
+    return ""
 
 
 # ---------------------------------------------------------------- scanning and tracking
@@ -280,6 +310,8 @@ async def scan_signals(data: dict = None) -> list:
                     expires = F["epoch"][i] + 3 * per
                     if not dirn or now > expires:
                         continue
+                    if not edge_allowed(key, style, setup, dirn):
+                        continue
                     if con.execute("SELECT 1 FROM signals WHERE instrument=? AND style=? AND setup=? AND bar_epoch=?",
                                    (key, style, setup, F["epoch"][i])).fetchone():
                         continue
@@ -287,6 +319,8 @@ async def scan_signals(data: dict = None) -> list:
                     sd = S.BT_CFG["stop_atr"] * atr
                     mean_atr = sum(F["atr"][i - 100:i]) / 100
                     risk, notes = risk_rating(setup, key, style, dirn, ctx[i], atr / mean_atr if mean_atr else None)
+                    if drift_note(key, style, setup):
+                        notes = notes + [drift_note(key, style, setup)]
                     sid = con.insert(
                         "INSERT INTO signals(created_at,bar_epoch,instrument,style,setup,direction,entry,stop,target,rr,atr,"
                         "risk,risk_notes,bt_n,bt_hit,bt_be,bt_avg_r,bt_t,expires_at) "
