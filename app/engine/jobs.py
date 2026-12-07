@@ -194,31 +194,37 @@ def _validate_and_register(symbol: str, tf: int = TF) -> dict:
     return {"dataset_id": did, "status": report["status"], "reasons": report["reasons"], "rows": len(rows)}
 
 
+async def _ingest_on(ws, symbol: str, days: int, tick_days: int, tf: int):
+    """Downloads one symbol and timeframe over an open connection, then validates and registers it."""
+    if symbol not in await _active(ws):
+        raise RuntimeError(f"{symbol} is not on Deriv's active symbol list. Run the probe to see the real codes.")
+    _state["detail"] = f"downloading {symbol} candles"
+    candles = sorted(await deriv._candles(ws, symbol, tf, min(MAX_BARS, days * 86400 // tf)), key=lambda x: int(x["epoch"]))
+    rows = [{"epoch": int(c["epoch"]), "open": float(c["open"]), "high": float(c["high"]), "low": float(c["low"]),
+             "close": float(c["close"])} for c in candles]
+    if rows and rows[-1]["epoch"] + tf > time.time():
+        rows.pop()                                           # the newest candle is still forming
+    await asyncio.to_thread(store.upsert_candles, symbol, tf, rows)
+    tick_info = None
+    if tick_days:
+        _state["detail"] = f"downloading {symbol} ticks ({tick_days} days)"
+        end = int(time.time())
+        times, prices, tick_info = await fetch_ticks(ws, symbol, end - tick_days * 86400, end)
+        stats = await asyncio.to_thread(bar_tick_stats, times, prices)
+        await asyncio.to_thread(store.update_tick_stats, symbol, TF, stats)
+    _state["detail"] = f"validating {symbol}"
+    res = await asyncio.to_thread(_validate_and_register, symbol, tf)
+    if tick_info:
+        res["ticks"] = tick_info
+    rid = store.start_run("ingest", symbol, res["dataset_id"], params={"days": days, "tick_days": tick_days, "tf": tf})
+    store.finish_run(rid, res)
+
+
 async def ingest_job(symbol: str, days: int, tick_days: int, tf: int = TF):
     if tf != TF:
         tick_days = 0                                        # tick statistics are stored for M5 bars only
     async with websockets.connect(DERIV_WS_URL, open_timeout=15, ping_interval=20) as ws:
-        if symbol not in await _active(ws):
-            raise RuntimeError(f"{symbol} is not on Deriv's active symbol list. Run the probe to see the real codes.")
-        _state["detail"] = f"downloading {symbol} candles"
-        candles = sorted(await deriv._candles(ws, symbol, tf, min(MAX_BARS, days * 86400 // tf)), key=lambda x: int(x["epoch"]))
-        rows = [{"epoch": int(c["epoch"]), "open": float(c["open"]), "high": float(c["high"]), "low": float(c["low"]),
-                 "close": float(c["close"])} for c in candles]
-        if rows and rows[-1]["epoch"] + tf > time.time():
-            rows.pop()                                       # the newest candle is still forming
-        await asyncio.to_thread(store.upsert_candles, symbol, tf, rows)
-        if tick_days:
-            _state["detail"] = f"downloading {symbol} ticks ({tick_days} days)"
-            end = int(time.time())
-            times, prices, tick_info = await fetch_ticks(ws, symbol, end - tick_days * 86400, end)
-            stats = await asyncio.to_thread(bar_tick_stats, times, prices)
-            await asyncio.to_thread(store.update_tick_stats, symbol, TF, stats)
-    _state["detail"] = f"validating {symbol}"
-    res = await asyncio.to_thread(_validate_and_register, symbol, tf)
-    if tick_days:
-        res["ticks"] = tick_info
-    rid = store.start_run("ingest", symbol, res["dataset_id"], params={"days": days, "tick_days": tick_days, "tf": tf})
-    store.finish_run(rid, res)
+        await _ingest_on(ws, symbol, days, tick_days, tf)
 
 
 STUDY_SYMBOLS = ("R_25", "R_50", "R_75", "stpRNG")
@@ -226,21 +232,46 @@ STUDY_TFS = ("H4", "H1", "D1")
 
 
 async def ingest_batch_job(symbols: list, tfs: list, days: int):
-    """Downloads and validates every symbol/timeframe pair one after the other. A failed pair is recorded and the rest
-    carry on, so one bad download does not stop the batch. Admin-only research data; nothing here touches members."""
+    """Downloads and validates every symbol/timeframe pair one after the other over ONE connection (Deriv refuses
+    bursts of new connections with HTTP 429). A failed pair is recorded and the rest carry on; if the connection
+    is refused or dropped it is reopened after a pause. Admin-only research data; nothing here touches members."""
     done, total = [], len(symbols) * len(tfs)
-    for sym in symbols:
-        for name in tfs:
-            _state["detail"] = f"batch {len(done) + 1} of {total}: {sym} {name}"
-            item = {"symbol": sym, "tf": name}
+    cm, ws = None, None
+    try:
+        for sym in symbols:
+            for name in tfs:
+                _state["detail"] = f"batch {len(done) + 1} of {total}: {sym} {name}"
+                item = {"symbol": sym, "tf": name}
+                for attempt in range(4):
+                    try:
+                        if ws is None:
+                            cm = websockets.connect(DERIV_WS_URL, open_timeout=15, ping_interval=20)
+                            ws = await cm.__aenter__()
+                        await _ingest_on(ws, sym, days, 0, TFS[name])
+                        ds = store.latest_dataset(sym, TFS[name])
+                        item.pop("error", None)
+                        item.update(ok=True, status=ds["status"], rows=ds["row_count"], first=ds["first_epoch"], last=ds["last_epoch"])
+                        break
+                    except RuntimeError as e:                 # a real answer from Deriv (for example an unknown symbol)
+                        item.update(ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
+                        break
+                    except Exception as e:                    # refused, dropped or timed out: reconnect after a pause
+                        item.update(ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
+                        if cm is not None and ws is not None:
+                            try:
+                                await cm.__aexit__(None, None, None)
+                            except Exception:
+                                pass
+                        cm = ws = None
+                        await asyncio.sleep(15 * (attempt + 1))
+                done.append(item)
+                await asyncio.sleep(0.5)
+    finally:
+        if cm is not None and ws is not None:
             try:
-                await ingest_job(sym, days, 0, TFS[name])
-                ds = store.latest_dataset(sym, TFS[name])
-                item.update(ok=True, status=ds["status"], rows=ds["row_count"], first=ds["first_epoch"], last=ds["last_epoch"])
-            except Exception as e:
-                item.update(ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
-            done.append(item)
-            await asyncio.sleep(1.0)                          # a new connection every time: stay clear of Deriv's burst limit
+                await cm.__aexit__(None, None, None)
+            except Exception:
+                pass
     rid = store.start_run("ingest_batch", params={"symbols": symbols, "tfs": tfs, "days": days})
     store.finish_run(rid, {"items": done, "ok": sum(1 for i in done if i["ok"]), "failed": sum(1 for i in done if not i["ok"])})
 

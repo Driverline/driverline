@@ -364,6 +364,23 @@ def test_batch_download_stores_every_pair_and_survives_a_failure():
     assert r["ok"] == 4 and r["failed"] == 2 and "not on Deriv" in [i for i in r["items"] if i["symbol"] == "NOPE"][0]["error"]
 
 
+def test_batch_uses_one_connection_and_recovers_from_a_refused_one():
+    ws = _patch({"R_25": "Volatility 25 Index", "R_50": "Volatility 50 Index"})
+    calls = []
+
+    def connect(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("server rejected WebSocket connection: HTTP 429")
+        return FakeConnect(ws)
+    jobs.websockets = type("W", (), {"connect": staticmethod(connect)})
+    _run(jobs.ingest_batch_job(["R_25", "R_50"], ["H4", "H1", "D1"], 40))
+    assert len(calls) == 2                                   # one refused, then ONE connection for all six downloads
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='ingest_batch' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    assert r["ok"] == 6 and r["failed"] == 0 and all("error" not in i for i in r["items"])
+
+
 def test_unknown_symbol_is_refused_and_invalid_data_blocks_research():
     _patch({"stpRNG": "Step Index"})
     try:
