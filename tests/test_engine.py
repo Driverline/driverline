@@ -271,7 +271,15 @@ class FakeConnect:
     async def __aexit__(self, *a): return False
 
 
+_real_sleep = asyncio.sleep
+
+
+async def _fast_sleep(t, *a, **k):                      # the jobs pause between requests; the fake Deriv needs no pause
+    await _real_sleep(0)
+
+
 def _patch(listed):
+    asyncio.sleep = _fast_sleep
     ws = FakeWS(listed)
     jobs.websockets = type("W", (), {"connect": staticmethod(lambda *a, **k: FakeConnect(ws))})
     return ws
@@ -309,6 +317,39 @@ def test_ingest_validate_and_baselines_end_to_end():
     assert res["test_untouched"] and n_trials == len(RS.BASELINES) * len(RS.SPECS) * 2 and n_models >= len(RS.BASELINES)
     assert res["dataset"]["sha256"] == ds["sha256"]
     assert jobs._condense(res) and run["test_unlocked_at"] is None
+
+
+def test_volatility_symbols_and_other_timeframes_are_ingested_without_touching_m5():
+    _patch({"R_25": "Volatility 25 Index", "R_50": "Volatility 50 Index", "R_75": "Volatility 75 Index"})
+    _run(jobs.probe_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='probe' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    for code in ("R_25", "R_50", "R_75"):
+        assert r["symbols"][code]["listed"] and r["symbols"][code]["expected_code"]
+        assert set(r["symbols"][code]["depth"]) == {"D1", "H4", "H1", "M5", "M1"}
+    _run(jobs.ingest_job("R_50", 300, 5, jobs.TFS["H1"]))                  # tick days are ignored away from M5
+    h1 = store.latest_dataset("R_50", 3600)
+    assert h1 and h1["row_count"] >= 1000 and h1["status"] in ("valid", "warn") and store.latest_dataset("R_50", 300) is None
+    _run(jobs.ingest_job("R_50", 300, 0, jobs.TFS["D1"]))
+    d1 = store.latest_dataset("R_50", 86400)
+    assert d1 and d1["row_count"] >= 100 and d1["status"] != "invalid"
+    assert all(r["epoch"] % 86400 == 0 for r in store.load_candles("R_50", 86400))
+    _run(jobs.ingest_job("R_50", 20, 0))                                    # the default is still M5
+    assert store.latest_dataset("R_50", 300)["row_count"] >= 5000
+    n_h1 = len(store.load_candles("R_50", 3600))
+    _run(jobs.validate_job("R_50", jobs.TFS["H1"]))                         # validating H1 leaves the other series alone
+    assert len(store.load_candles("R_50", 3600)) == n_h1 and len(store.load_candles("R_50", 300)) >= 5000
+
+
+def test_ingest_api_checks_the_timeframe_and_ranges():
+    import app.engine.jobs as J
+    assert J._tf({}) == 300 and J._tf({"tf": "h4"}) == 14400 and J._tf({"tf": "D1"}) == 86400
+    raised = False
+    try:
+        J._tf({"tf": "M7"})
+    except Exception:
+        raised = True
+    assert raised
 
 
 def test_unknown_symbol_is_refused_and_invalid_data_blocks_research():
