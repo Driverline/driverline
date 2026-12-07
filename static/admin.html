@@ -294,6 +294,17 @@ async function loadEngine(box){
       if(d.tf===300)row.append(run('Tick structure (last 24 h)','/ticks',{symbol:d.symbol},'Download the last 24 hours of ticks for '+d.symbol+' and analyse them?'));
       if(d.status!=='invalid'&&d.tf===300)row.append(run('Run structure tests','/structure',{symbol:d.symbol,n_surrogates:80},'Run the pre-registered structure tests on '+d.symbol+'? It registers the hypotheses first, uses development and validation data only, and takes a few minutes.'));
       c.append(row);box.append(c)});
+    box.append(el('h2','','Multi-timeframe ZigZag/fractal study (R_25, R_50, R_75, stpRNG)'));
+    box.append(el('div','mut','Your H1 ZigZag + H4 fractal method, tested on development and validation data only (the untouched test is never used here). Needs the H4 and H1 downloads.'));
+    box.append(run('Run the multi-timeframe study','/mtf',{},'Run the pre-registered multi-timeframe study on R_25, R_50, R_75 and stpRNG? It uses development and validation data only and takes under a minute.'));
+    if(r.mtf){
+      const m=r.mtf;box.append(el('div','warn','Run '+m.id+' \u00b7 '+dt(m.finished_at)+' \u00b7 '+m.verdict));
+      Object.entries(m.triggers||{}).forEach(([s,t])=>box.append(el('div','mut',s+': '+t.triggers+' setups ('+t.buys+' buy, '+t.sells+' sell), '+t.triggers_confirmed+' with confirmation, '+t.triggers_stoch_80+' with Stochastic beyond 80/20, '+t.any_fractal_events+' H4 fractals of any kind')));
+      box.append(el('div','mut','Does the fractal hold? Share of entries reaching +1R before the stop (method / any H4 fractal / random bars):'));
+      (m.test_a||[]).forEach(a=>box.append(el('div','mut',a.symbol+' \u00b7 development '+a.dev.method+' / '+a.dev.any_fractal+' / '+a.dev.random+' \u00b7 validation '+a.val.method+' / '+a.val.any_fractal+' / '+a.val.random)));
+      box.append(el('div','mut','Average R per trade with 95% interval. V1 confirmed + swing-high target with Auto Manage, V2 same without confirmation, V3 confirmed fixed 2R, V4 fixed 2R without confirmation, ANY and RND are the baselines.'));
+      (m.lines||[]).forEach(x=>box.append(el('div',x.passes?'win':'mut',x.group+' '+x.variant+' \u00b7 development '+x.dev+' \u00b7 validation '+x.val+(x.passes?' \u00b7 MEETS THE RULES':''))));
+    }
     box.append(el('h2','','Structure tests (pre-registered, Holm-adjusted, must replicate in both periods)'));
     if(!(r.structure||[]).length)box.append(el('div','mut','No structure runs yet.'));
     (r.structure||[]).forEach(u=>{

@@ -381,6 +381,51 @@ def test_batch_uses_one_connection_and_recovers_from_a_refused_one():
     assert r["ok"] == 6 and r["failed"] == 0 and all("error" not in i for i in r["items"])
 
 
+def test_multi_timeframe_study_job_runs_on_stored_candles():
+    rnd = random.Random(7)
+    t0 = 1_760_000_000 // 14400 * 14400
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, h1 = 1000.0, []
+        for i in range(8800):
+            o = p
+            p = o + rnd.gauss(0.03, 0.4)
+            h1.append({"epoch": t0 + i * 3600, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        h4 = [{"epoch": g[0]["epoch"], "open": g[0]["open"], "high": max(x["high"] for x in g), "low": min(x["low"] for x in g),
+               "close": g[-1]["close"]} for g in (h1[i:i + 4] for i in range(0, 8800 - 3, 4))]
+        if sym != "stpRNG":
+            store.upsert_candles(sym, 3600, h1)
+            _validate_with(sym, 3600)
+        else:
+            store.upsert_candles(sym, 3600, h1)
+        store.upsert_candles(sym, 14400, h4)
+        _validate_with(sym, 14400)
+    try:
+        _run(jobs.mtf_job())
+        assert False, "stpRNG H1 was never validated, so the study must refuse to run"
+    except RuntimeError as e:
+        assert "stpRNG H1" in str(e)
+    _validate_with("stpRNG", 3600)
+    _run(jobs.mtf_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='mtf' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:mtf_zigzag_fractal'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in res["bounds"] and set(res["results"]) >= {"R_25", "R_50", "R_75", "stpRNG", "POOLED_R"}
+    c = jobs.condense_mtf(res)
+    assert c["verdict"] and any(x["variant"] == "V1" for x in c["lines"]) and len(c["test_a"]) == 4
+    store.upsert_candles("R_25", 14400, [{"epoch": t0 + 14400 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])   # data changed after validation
+    try:
+        _run(jobs.mtf_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+
+
+def _validate_with(sym, tf):
+    _run(jobs.validate_job(sym, tf))
+
+
 def test_unknown_symbol_is_refused_and_invalid_data_blocks_research():
     _patch({"stpRNG": "Step Index"})
     try:

@@ -15,7 +15,7 @@ from .. import auth, deriv
 from ..config import DERIV_WS_URL
 from . import features as FT
 from . import research as RS
-from . import candidates as CA, diagnostics as DG, signals_service as SS, store, structure as ST, validate as VAL
+from . import candidates as CA, diagnostics as DG, mtf as MTF, signals_service as SS, store, structure as ST, validate as VAL
 
 TF = 300      # the stored timeframe: M5
 # Symbols we expect to exist. The codes are NOT confirmed: the probe checks them against Deriv's live symbol list, and
@@ -376,6 +376,57 @@ async def diagnostics_job(symbol: str, n_surrogates: int):
     await asyncio.to_thread(_diagnostics_sync, symbol, n_surrogates)
 
 
+def _mtf_sync():
+    data, shas = {}, {}
+    for sym in MTF.SYMBOLS:
+        tfs = {}
+        for name, tf in (("h4", TFS["H4"]), ("h1", TFS["H1"])):
+            ds = store.latest_dataset(sym, tf)
+            if not ds or ds["status"] == "invalid":
+                raise RuntimeError(f"{sym} {name.upper()} has no usable dataset. Use 'Download all for the multi-timeframe study' first.")
+            bars = store.load_candles(sym, tf)
+            if VAL.dataset_hash(bars) != ds["sha256"]:
+                raise RuntimeError(f"The stored {sym} {name.upper()} candles changed since they were validated. Validate again first.")
+            tfs[name] = bars
+            shas[f"{sym}|{name}"] = ds["sha256"][:12]
+        data[sym] = tfs
+    key = "|".join(f"{k}={v}" for k, v in sorted(shas.items()))
+    store.register_model("hypothesis", "hypothesis:mtf_zigzag_fractal", 1, {
+        "description": MTF.__doc__.split("\n\n")[0] if MTF.__doc__ else "", "variants": MTF.DESCRIPTIONS, "auto_manage": MTF.AUTO,
+        "min_validation_trades": MTF.MIN_VAL_TRADES, "max_hold_h4_bars": MTF.MAX_HOLD, "warmup_h4_bars": MTF.WARM,
+        "segments": ["dev", "val"], "multiplicity": "Holm across symbol groups and variants within each segment",
+        "baselines": ["any H4 fractal, fixed 2R", "random bars with the same stop distance, fixed 2R"]},
+        FT.feature_spec_hash(), store.file_hash(MTF.__file__))
+    run_id = store.start_run("mtf", None, None, params={"datasets": shas, "symbols": list(MTF.SYMBOLS)})
+    try:
+        res = MTF.run_study(data, key)
+        res["datasets"] = shas
+        store.finish_run(run_id, res)
+    except Exception:
+        store.finish_run(run_id, {"error": "run failed"}, ok=False)
+        raise
+
+
+async def mtf_job():
+    _state["detail"] = "running the multi-timeframe study"
+    await asyncio.to_thread(_mtf_sync)
+
+
+def condense_mtf(res: dict) -> dict:
+    f = lambda m: "no trades" if not m.get("n") else (f"n={m['n']} {m['avg_r']:+.3f}R" + (
+        f" [{m['ci95'][0]:+.3f}, {m['ci95'][1]:+.3f}]" if m.get("ci95") else ""))
+    lines = []
+    for g, v in res.get("results", {}).items():
+        for name in list(MTF.VARIANTS) + ["ANY", "RND"]:
+            lines.append({"group": g, "variant": name, "dev": f(v[name]["dev"]), "val": f(v[name]["val"]),
+                          "passes": v[name].get("passes") if name in MTF.VARIANTS else None})
+    pct = lambda m: "-" if not m.get("n") or m.get("share") is None else f"{m['share'] * 100:.0f}% (n={m['n']})"
+    a = [{"symbol": s, "dev": {k: pct(x["dev"]) for k, x in rows.items()}, "val": {k: pct(x["val"]) for k, x in rows.items()}}
+         for s, rows in res.get("test_a", {}).items()]
+    return {"verdict": res.get("verdict"), "lines": lines, "test_a": a, "triggers": res.get("triggers"), "counts": res.get("counts"),
+            "variants": res.get("variants"), "bounds": res.get("bounds")}
+
+
 async def tick_structure_job(symbol: str):
     async with websockets.connect(DERIV_WS_URL, open_timeout=15, ping_interval=20) as ws:
         if symbol not in await _active(ws):
@@ -550,6 +601,11 @@ async def api_ingest_batch(request):
     return JSONResponse({"started": _start(ingest_batch_job(symbols, tfs, days), "ingest_batch", f"{len(symbols) * len(tfs)} downloads")})
 
 
+async def api_mtf(request):
+    auth.require_admin(request)
+    return JSONResponse({"started": _start(mtf_job(), "mtf", "multi-timeframe study")})
+
+
 async def api_validate(request):
     auth.require_admin(request)
     d = await auth._json(request)
@@ -677,9 +733,11 @@ async def api_status(request):
                                    "AND status='done' ORDER BY id DESC LIMIT 3").fetchall()
             cands = con.execute("SELECT id, symbol, result, finished_at, test_unlocked_at FROM research_runs WHERE kind='candidates' "
                                 "AND status='done' ORDER BY id DESC LIMIT 2").fetchall()
-        return probe, ds, runs, structure, diag, tickruns, cands
+            mtfrun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='mtf' AND status='done' "
+                                 "ORDER BY id DESC LIMIT 1").fetchone()
+        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun
 
-    probe, ds, runs, structure, diag, tickruns, cands = await asyncio.to_thread(read)
+    probe, ds, runs, structure, diag, tickruns, cands, mtfrun = await asyncio.to_thread(read)
     datasets = []
     for d in ds:
         rep = json.loads(d["report"])
@@ -713,6 +771,8 @@ async def api_status(request):
                          "tick_runs": out_ticks,
                          "candidates": [{"id": r["id"], "symbol": r["symbol"], "finished_at": r["finished_at"],
                                          "test_used": bool(r["test_unlocked_at"]), **condense_candidates(json.loads(r["result"]))} for r in cands],
+                         "mtf": ({"id": mtfrun["id"], "finished_at": mtfrun["finished_at"], **condense_mtf(json.loads(mtfrun["result"]))}
+                                 if mtfrun else None),
                          "shadow": await asyncio.to_thread(SS.summary)})
 
 
@@ -721,6 +781,7 @@ routes = [
     Route("/api/admin/engine/probe", api_probe, methods=["POST"]),
     Route("/api/admin/engine/ingest", api_ingest, methods=["POST"]),
     Route("/api/admin/engine/ingest/batch", api_ingest_batch, methods=["POST"]),
+    Route("/api/admin/engine/mtf", api_mtf, methods=["POST"]),
     Route("/api/admin/engine/validate", api_validate, methods=["POST"]),
     Route("/api/admin/engine/baselines", api_baselines, methods=["POST"]),
     Route("/api/admin/engine/structure", api_structure, methods=["POST"]),
