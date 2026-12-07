@@ -254,6 +254,7 @@ async function loadChatAdmin(box){
     catch(e){out.textContent=e.message}b.disabled=false};
   box.append(b,out)
 }
+var enTimer=null;
 async function loadEngine(box){
   try{
     const r=await api('/engine');box.textContent='';const st=r.state;
