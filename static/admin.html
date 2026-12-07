@@ -280,6 +280,7 @@ async function loadEngine(box){
     const tfs=document.createElement('select');['M5','M1','M15','M30','H1','H4','D1'].forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=k==='M5'?'M5 (default; up to 365 days)':k+' (up to 6000 days; no tick statistics)';tfs.append(o)});
     box.append(sy,tfs,dy,td,run('Download and validate','/ingest',null,null));
     box.lastChild.onclick=async()=>{try{const x=await api('/engine/ingest','POST',{symbol:sy.value.trim(),tf:tfs.value,days:Number(dy.value),tick_days:Number(td.value)});if(!x.started)alert('Another job is already running.');loadEngine(box)}catch(e){alert(e.message)}};
+    box.append(run('Download all for the multi-timeframe study','/ingest/batch',{symbols:['R_25','R_50','R_75','stpRNG'],tfs:['H4','H1','D1'],days:365},'Download and check H4, H1 and D1 history (365 days) for R_25, R_50, R_75 and stpRNG? That is 12 downloads, one after the other, and takes a few minutes. It only stores research data.'));
     box.append(el('h2','','Stored datasets'));
     if(!r.datasets.length)box.append(el('div','mut','None yet.'));
     r.datasets.forEach(d=>{

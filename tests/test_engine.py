@@ -352,6 +352,18 @@ def test_ingest_api_checks_the_timeframe_and_ranges():
     assert raised
 
 
+def test_batch_download_stores_every_pair_and_survives_a_failure():
+    _patch({"R_25": "Volatility 25 Index", "R_75": "Volatility 75 Index"})
+    _run(jobs.ingest_batch_job(["R_25", "NOPE", "R_75"], ["H4", "D1"], 60))
+    for sym in ("R_25", "R_75"):
+        for tf in (14400, 86400):
+            ds = store.latest_dataset(sym, tf)
+            assert ds and ds["row_count"] >= 40 and ds["status"] != "invalid"
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='ingest_batch' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    assert r["ok"] == 4 and r["failed"] == 2 and "not on Deriv" in [i for i in r["items"] if i["symbol"] == "NOPE"][0]["error"]
+
+
 def test_unknown_symbol_is_refused_and_invalid_data_blocks_research():
     _patch({"stpRNG": "Step Index"})
     try:

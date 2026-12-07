@@ -124,3 +124,4 @@ Unset `DRIVERLINE_ENGINE_SHADOW` (or set it to 0) and redeploy to stop the shado
 - Datasets are keyed by symbol and timeframe, so an H1 download never overwrites M5 candles. "Validate again" passes the timeframe.
 - The research buttons (baselines, candidates, diagnostics, tick and structure tests) appear only for M5 datasets; they are unchanged.
 - No schema change: the tables already had a `tf` column. Nothing here is visible to members.
+- "Download all for the multi-timeframe study" (admin button, `POST /api/admin/engine/ingest/batch`) downloads and validates H4, H1 and D1 (365 days) for R_25, R_50, R_75 and stpRNG in one job, one pair at a time. A failed pair is recorded in the run and the rest carry on. Deriv serves about one year of D1 and H4 history.

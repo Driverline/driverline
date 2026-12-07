@@ -221,6 +221,30 @@ async def ingest_job(symbol: str, days: int, tick_days: int, tf: int = TF):
     store.finish_run(rid, res)
 
 
+STUDY_SYMBOLS = ("R_25", "R_50", "R_75", "stpRNG")
+STUDY_TFS = ("H4", "H1", "D1")
+
+
+async def ingest_batch_job(symbols: list, tfs: list, days: int):
+    """Downloads and validates every symbol/timeframe pair one after the other. A failed pair is recorded and the rest
+    carry on, so one bad download does not stop the batch. Admin-only research data; nothing here touches members."""
+    done, total = [], len(symbols) * len(tfs)
+    for sym in symbols:
+        for name in tfs:
+            _state["detail"] = f"batch {len(done) + 1} of {total}: {sym} {name}"
+            item = {"symbol": sym, "tf": name}
+            try:
+                await ingest_job(sym, days, 0, TFS[name])
+                ds = store.latest_dataset(sym, TFS[name])
+                item.update(ok=True, status=ds["status"], rows=ds["row_count"], first=ds["first_epoch"], last=ds["last_epoch"])
+            except Exception as e:
+                item.update(ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
+            done.append(item)
+            await asyncio.sleep(1.0)                          # a new connection every time: stay clear of Deriv's burst limit
+    rid = store.start_run("ingest_batch", params={"symbols": symbols, "tfs": tfs, "days": days})
+    store.finish_run(rid, {"items": done, "ok": sum(1 for i in done if i["ok"]), "failed": sum(1 for i in done if not i["ok"])})
+
+
 async def validate_job(symbol: str, tf: int = TF):
     res = await asyncio.to_thread(_validate_and_register, symbol, tf)
     rid = store.start_run("validate", symbol, res["dataset_id"], params={"tf": tf})
@@ -477,6 +501,24 @@ async def api_ingest(request):
     return JSONResponse({"started": _start(ingest_job(sym, days, tick_days, tf), "ingest", f"{sym} {d.get('tf') or 'M5'}")})
 
 
+async def api_ingest_batch(request):
+    auth.require_admin(request)
+    d = await auth._json(request)
+    symbols = [str(x).strip() for x in (d.get("symbols") or STUDY_SYMBOLS)]
+    tfs = [str(x).upper() for x in (d.get("tfs") or STUDY_TFS)]
+    if not 1 <= len(symbols) <= 6 or not all(SYMBOL_RE.match(x) for x in symbols):
+        raise HTTPException(422, "Give 1 to 6 Deriv symbol codes")
+    if not 1 <= len(tfs) <= 6 or not all(t in TFS and t != "M5" for t in tfs):
+        raise HTTPException(422, "tfs must be from " + ", ".join(t for t in TFS if t != "M5"))
+    try:
+        days = int(d.get("days", 365))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "days must be a whole number")
+    if not 7 <= days <= 6000:
+        raise HTTPException(422, "Use 7 to 6000 days")
+    return JSONResponse({"started": _start(ingest_batch_job(symbols, tfs, days), "ingest_batch", f"{len(symbols) * len(tfs)} downloads")})
+
+
 async def api_validate(request):
     auth.require_admin(request)
     d = await auth._json(request)
@@ -647,6 +689,7 @@ routes = [
     Route("/api/admin/engine", api_status, methods=["GET"]),
     Route("/api/admin/engine/probe", api_probe, methods=["POST"]),
     Route("/api/admin/engine/ingest", api_ingest, methods=["POST"]),
+    Route("/api/admin/engine/ingest/batch", api_ingest_batch, methods=["POST"]),
     Route("/api/admin/engine/validate", api_validate, methods=["POST"]),
     Route("/api/admin/engine/baselines", api_baselines, methods=["POST"]),
     Route("/api/admin/engine/structure", api_structure, methods=["POST"]),
