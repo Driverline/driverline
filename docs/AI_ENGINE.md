@@ -126,3 +126,6 @@ Unset `DRIVERLINE_ENGINE_SHADOW` (or set it to 0) and redeploy to stop the shado
 - No schema change: the tables already had a `tf` column. Nothing here is visible to members.
 - "Download all for the multi-timeframe study" (admin button, `POST /api/admin/engine/ingest/batch`) downloads and validates H4, H1 and D1 (365 days) for R_25, R_50, R_75 and stpRNG in one job, one pair at a time over a single connection (Deriv refuses bursts of new connections with HTTP 429; a refused or dropped connection is reopened after a pause). A failed pair is recorded in the run and the rest carry on. Deriv serves about one year of D1 and H4 history.
 - The multi-timeframe study (`app/engine/mtf.py`, `POST /api/admin/engine/mtf`, see `docs/MTF_STUDY.md`) reads the stored H4 and H1 candles of R_25, R_50, R_75 and stpRNG and evaluates development and validation only.
+
+## EMA crossover study
+`app/engine/xover.py`, job `xover_job`, route `POST /api/admin/engine/xover`, status field `xover`. See `docs/XOVER_STUDY.md`. Run kind `xover`; hypothesis model `hypothesis:ema_crossover`.

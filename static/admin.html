@@ -281,6 +281,7 @@ async function loadEngine(box){
     box.append(sy,tfs,dy,td,run('Download and validate','/ingest',null,null));
     box.lastChild.onclick=async()=>{try{const x=await api('/engine/ingest','POST',{symbol:sy.value.trim(),tf:tfs.value,days:Number(dy.value),tick_days:Number(td.value)});if(!x.started)alert('Another job is already running.');loadEngine(box)}catch(e){alert(e.message)}};
     box.append(run('Download all for the multi-timeframe study','/ingest/batch',{symbols:['R_25','R_50','R_75','stpRNG'],tfs:['H4','H1','D1'],days:365},'Download and check H4, H1 and D1 history (365 days) for R_25, R_50, R_75 and stpRNG? That is 12 downloads, one after the other, and takes a few minutes. It only stores research data.'));
+    box.append(run('Download M5 and M1 for the scalp study','/ingest/batch',{symbols:['R_25','R_50','R_75','stpRNG'],plan:[{tf:'M5',days:365},{tf:'M1',days:83}]},'Download and check M5 (365 days) and M1 (83 days) history for R_25, R_50, R_75 and stpRNG? That is 8 large downloads (about 1 million candles in total), one after the other, and can take 20 minutes or more. It only stores research data.'));
     box.append(el('h2','','Stored datasets'));
     if(!r.datasets.length)box.append(el('div','mut','None yet.'));
     r.datasets.forEach(d=>{
@@ -294,6 +295,19 @@ async function loadEngine(box){
       if(d.tf===300)row.append(run('Tick structure (last 24 h)','/ticks',{symbol:d.symbol},'Download the last 24 hours of ticks for '+d.symbol+' and analyse them?'));
       if(d.status!=='invalid'&&d.tf===300)row.append(run('Run structure tests','/structure',{symbol:d.symbol,n_surrogates:80},'Run the pre-registered structure tests on '+d.symbol+'? It registers the hypotheses first, uses development and validation data only, and takes a few minutes.'));
       c.append(row);box.append(c)});
+    box.append(el('h2','','EMA crossover study (EMA 50/150 and EMA 10/21)'));
+    box.append(el('div','mut','Trades run from one crossover to the next with no stop-loss or take-profit. Stage 1 asks whether they pay; stage 2 reads the winners and losers and tests a fixed grid of stops and targets chosen on development data only. Development and validation data only.'));
+    box.append(run('Run the EMA crossover study','/xover',{},'Run the pre-registered EMA crossover study on every stored symbol and timeframe (H1/H4 and, if downloaded, M5/M1)? It uses development and validation data only and can take a few minutes.'));
+    if(r.xover){
+      const m=r.xover;box.append(el('div','warn','Run '+m.id+' \u00b7 '+dt(m.finished_at)+' \u00b7 '+m.verdict));
+      Object.entries(m.missing||{}).forEach(([k,v])=>box.append(el('div','mut',k+': '+v)));
+      box.append(el('div','mut','Average result per trade in ATR units, 95% interval, win rate and profit factor. Random = the same trades at random times.'));
+      (m.rows||[]).forEach(x=>{
+        box.append(el('div',x.meets?'win':'mut',x.config+' '+x.group+' \u00b7 development '+x.dev+' \u00b7 validation '+x.val+' \u00b7 random '+(x.random_dev==null?'-':x.random_dev.toFixed(3))+' / '+(x.random_val==null?'-':x.random_val.toFixed(3))+(x.meets?' \u00b7 MEETS THE RULES':'')));
+        box.append(el('div','mut','   buys (validation) '+x.buy_val+' \u00b7 sells (validation) '+x.sell_val+' \u00b7 about '+(x.avg_bars==null?'-':x.avg_bars.toFixed(0))+' bars per trade \u00b7 winners dip '+(x.win_mae_median==null?'-':x.win_mae_median.toFixed(2))+' ATR (90% under '+(x.win_mae_p90==null?'-':x.win_mae_p90.toFixed(2))+') \u00b7 losers were up '+(x.lose_mfe_median==null?'-':x.lose_mfe_median.toFixed(2))+' ATR first'));
+        box.append(el('div','mut','   stage 2 chosen on development: '+x.stage2.chosen+' \u00b7 development '+x.stage2.chosen_dev+' \u00b7 validation '+x.stage2.chosen_val+' \u00b7 without stops, validation '+x.stage2.base_val));
+      });
+    }
     box.append(el('h2','','Multi-timeframe ZigZag/fractal study (R_25, R_50, R_75, stpRNG)'));
     box.append(el('div','mut','Your H1 ZigZag + H4 fractal method, tested on development and validation data only (the untouched test is never used here). Needs the H4 and H1 downloads.'));
     box.append(run('Run the multi-timeframe study','/mtf',{},'Run the pre-registered multi-timeframe study on R_25, R_50, R_75 and stpRNG? It uses development and validation data only and takes under a minute.'));

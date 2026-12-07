@@ -422,8 +422,66 @@ def test_multi_timeframe_study_job_runs_on_stored_candles():
         assert "changed since" in str(e)
 
 
+def test_ema_crossover_study_job_runs_on_stored_candles():
+    with __import__("contextlib").closing(store.db()) as con:   # earlier tests leave M5/M1 candles behind
+        con.execute("DELETE FROM market_candles WHERE tf IN (60, 300)")
+        con.execute("DELETE FROM research_datasets WHERE tf IN (60, 300)")
+        con.commit()
+    rnd = random.Random(11)
+    t0 = 1_760_000_000 // 14400 * 14400
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, h1 = 1000.0, []
+        for i in range(8800):
+            o = p
+            p = o + rnd.gauss(0, 0.4)
+            h1.append({"epoch": t0 + i * 3600, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        h4 = [{"epoch": g[0]["epoch"], "open": g[0]["open"], "high": max(x["high"] for x in g), "low": min(x["low"] for x in g),
+               "close": g[-1]["close"]} for g in (h1[i:i + 4] for i in range(0, 8800 - 3, 4))]
+        store.upsert_candles(sym, 3600, h1)
+        _validate_with(sym, 3600)
+        store.upsert_candles(sym, 14400, h4)
+        _validate_with(sym, 14400)
+    _run(jobs.xover_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='xover' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:ema_crossover'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in json.dumps(res["configs"]["A_H1"]["bounds"]).lower().replace("untouched", "")
+    c = jobs.condense_xover(res)
+    assert c["verdict"] and any(x["config"] == "A_H1" for x in c["rows"])
+    assert any("M5" in k or "M1" in k for k in (c["missing"] or {}))
+    store.upsert_candles("R_25", 14400, [{"epoch": t0 + 14400 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])
+    try:
+        _run(jobs.xover_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+
+
 def _validate_with(sym, tf):
     _run(jobs.validate_job(sym, tf))
+
+
+def test_batch_accepts_per_timeframe_days_and_waits_out_deriv_rate_limits():
+    _patch({"R_25": "Volatility 25 Index"})
+    real, calls = jobs._ingest_on, []
+
+    async def flaky(ws, symbol, days, tick_days, tf):
+        calls.append((symbol, tf, days))
+        if len(calls) == 1:
+            raise RuntimeError("Deriv API error: You have reached the rate limit for ticks_history_expensive.")
+        return await real(ws, symbol, days, tick_days, tf)
+    jobs._ingest_on = flaky
+    try:
+        _run(jobs.ingest_batch_job(["R_25"], [("M5", 10), ("M1", 3)]))
+    finally:
+        jobs._ingest_on = real
+    assert calls[0][1:] == (300, 10) and calls[1][1:] == (300, 10) and calls[2][1:] == (60, 3)     # the limited pair is retried
+    assert store.latest_dataset("R_25", 300)["row_count"] >= 2000 and store.latest_dataset("R_25", 60)["row_count"] >= 3000
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='ingest_batch' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    assert r["ok"] == 2 and r["failed"] == 0 and [i["days"] for i in r["items"]] == [10, 3]
 
 
 def test_unknown_symbol_is_refused_and_invalid_data_blocks_research():

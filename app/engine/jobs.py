@@ -15,7 +15,7 @@ from .. import auth, deriv
 from ..config import DERIV_WS_URL
 from . import features as FT
 from . import research as RS
-from . import candidates as CA, diagnostics as DG, mtf as MTF, signals_service as SS, store, structure as ST, validate as VAL
+from . import candidates as CA, diagnostics as DG, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
 
 TF = 300      # the stored timeframe: M5
 # Symbols we expect to exist. The codes are NOT confirmed: the probe checks them against Deriv's live symbol list, and
@@ -231,29 +231,35 @@ STUDY_SYMBOLS = ("R_25", "R_50", "R_75", "stpRNG")
 STUDY_TFS = ("H4", "H1", "D1")
 
 
-async def ingest_batch_job(symbols: list, tfs: list, days: int):
+async def ingest_batch_job(symbols: list, plan: list, days: int = 365):
     """Downloads and validates every symbol/timeframe pair one after the other over ONE connection (Deriv refuses
-    bursts of new connections with HTTP 429). A failed pair is recorded and the rest carry on; if the connection
-    is refused or dropped it is reopened after a pause. Admin-only research data; nothing here touches members."""
-    done, total = [], len(symbols) * len(tfs)
+    bursts of new connections with HTTP 429). `plan` is a list of timeframe names (all using `days`) or of
+    (timeframe, days) pairs. A failed pair is recorded and the rest carry on; a refused or dropped connection is
+    reopened after a pause, and Deriv's rate limit on bulk history is waited out. Admin-only research data."""
+    plan = [(p, days) if isinstance(p, str) else (p[0], p[1]) for p in plan]
+    done, total = [], len(symbols) * len(plan)
     cm, ws = None, None
     try:
         for sym in symbols:
-            for name in tfs:
+            for name, d_days in plan:
                 _state["detail"] = f"batch {len(done) + 1} of {total}: {sym} {name}"
-                item = {"symbol": sym, "tf": name}
+                item = {"symbol": sym, "tf": name, "days": d_days}
                 for attempt in range(4):
                     try:
                         if ws is None:
                             cm = websockets.connect(DERIV_WS_URL, open_timeout=15, ping_interval=20)
                             ws = await cm.__aenter__()
-                        await _ingest_on(ws, sym, days, 0, TFS[name])
+                        await _ingest_on(ws, sym, d_days, 0, TFS[name])
                         ds = store.latest_dataset(sym, TFS[name])
                         item.pop("error", None)
                         item.update(ok=True, status=ds["status"], rows=ds["row_count"], first=ds["first_epoch"], last=ds["last_epoch"])
                         break
-                    except RuntimeError as e:                 # a real answer from Deriv (for example an unknown symbol)
+                    except RuntimeError as e:                 # a real answer from Deriv
                         item.update(ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
+                        if "rate limit" in str(e).lower():    # wait the limit out and try the same pair again
+                            _state["detail"] = f"batch {len(done) + 1} of {total}: {sym} {name} (waiting out Deriv's rate limit)"
+                            await asyncio.sleep(30 * (attempt + 1))
+                            continue
                         break
                     except Exception as e:                    # refused, dropped or timed out: reconnect after a pause
                         item.update(ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -272,7 +278,7 @@ async def ingest_batch_job(symbols: list, tfs: list, days: int):
                 await cm.__aexit__(None, None, None)
             except Exception:
                 pass
-    rid = store.start_run("ingest_batch", params={"symbols": symbols, "tfs": tfs, "days": days})
+    rid = store.start_run("ingest_batch", params={"symbols": symbols, "plan": plan})
     store.finish_run(rid, {"items": done, "ok": sum(1 for i in done if i["ok"]), "failed": sum(1 for i in done if not i["ok"])})
 
 
@@ -405,6 +411,64 @@ def _mtf_sync():
     except Exception:
         store.finish_run(run_id, {"error": "run failed"}, ok=False)
         raise
+
+
+def _xover_sync():
+    data, shas = {}, {}
+    for sym in XO.SYMBOLS:
+        have = {}
+        for name in ("M1", "M5", "H1", "H4"):
+            ds = store.latest_dataset(sym, TFS[name])
+            if not ds or ds["status"] == "invalid":
+                continue
+            bars = store.load_candles(sym, TFS[name])
+            if VAL.dataset_hash(bars) != ds["sha256"]:
+                raise RuntimeError(f"The stored {sym} {name} candles changed since they were validated. Validate again first.")
+            have[name] = bars
+            shas[f"{sym}|{name}"] = ds["sha256"][:12]
+        if have:
+            data[sym] = have
+    if not data:
+        raise RuntimeError("No usable candles are stored. Download H1/H4 (and M5/M1 for the scalps) first.")
+    key = "|".join(f"{k}={v}" for k, v in sorted(shas.items()))
+    store.register_model("hypothesis", "hypothesis:ema_crossover", 1, {
+        "description": XO.__doc__.split("\n\n")[0], "configs": {k: list(v) for k, v in XO.CONFIGS.items()},
+        "stage1": "crossover to crossover, no stops or targets", "stage2_grid": {"stops_atr": list(XO.STOPS), "targets_atr": list(XO.TARGETS)},
+        "min_validation_trades": XO.MIN_VAL_TRADES, "segments": ["dev", "val"], "chosen_on": "development only",
+        "baseline": "random entries, same side and holding time"}, FT.feature_spec_hash(), store.file_hash(XO.__file__))
+    run_id = store.start_run("xover", None, None, params={"datasets": shas})
+    try:
+        res = XO.run_study(data, key)
+        res["datasets"] = shas
+        store.finish_run(run_id, res)
+    except Exception:
+        store.finish_run(run_id, {"error": "run failed"}, ok=False)
+        raise
+
+
+async def xover_job():
+    _state["detail"] = "running the EMA crossover study"
+    await asyncio.to_thread(_xover_sync)
+
+
+def condense_xover(res: dict) -> dict:
+    f = lambda m: "no trades" if not m.get("n") else (f"n={m['n']} {m['avg_r']:+.3f} ATR" + (
+        f" [{m['ci95'][0]:+.3f}, {m['ci95'][1]:+.3f}]" if m.get("ci95") else "") + f" win {m['hit'] * 100:.0f}%" + (
+        f" PF {m['profit_factor']:.2f}" if m.get("profit_factor") else ""))
+    rows = []
+    for cid, c in res.get("configs", {}).items():
+        for g, gr in c["groups"].items():
+            s1, s2, ex = gr["stage1"], gr.get("stage2") or {}, gr["excursions"]["dev"]
+            cell = lambda m: "-" if not m else f"stop {m.get('stop')} / target {m.get('target')}"
+            rows.append({"config": cid, "group": g, "dev": f(s1["dev"]), "val": f(s1["val"]),
+                         "random_dev": gr["baseline"]["dev"].get("avg_r"), "random_val": gr["baseline"]["val"].get("avg_r"),
+                         "buy_val": f(gr["direction"]["val"]["buy"]), "sell_val": f(gr["direction"]["val"]["sell"]),
+                         "avg_bars": s1["dev"].get("avg_bars"), "meets": gr.get("meets_rules"),
+                         "win_mae_median": ex["winners"]["mae_median"], "win_mae_p90": ex["winners"]["mae_p90"],
+                         "lose_mfe_median": ex["losers"]["mfe_median"],
+                         "stage2": {"chosen": cell(s2.get("chosen_dev")), "chosen_dev": f(s2.get("chosen_dev") or {}),
+                                    "chosen_val": f(s2.get("chosen_val") or {}), "base_val": f(s2.get("base_val") or {})}})
+    return {"verdict": res.get("verdict"), "rows": rows, "missing": res.get("missing"), "bounds": {k: v["bounds"] for k, v in res.get("configs", {}).items()}}
 
 
 async def mtf_job():
@@ -587,18 +651,30 @@ async def api_ingest_batch(request):
     auth.require_admin(request)
     d = await auth._json(request)
     symbols = [str(x).strip() for x in (d.get("symbols") or STUDY_SYMBOLS)]
-    tfs = [str(x).upper() for x in (d.get("tfs") or STUDY_TFS)]
     if not 1 <= len(symbols) <= 6 or not all(SYMBOL_RE.match(x) for x in symbols):
         raise HTTPException(422, "Give 1 to 6 Deriv symbol codes")
-    if not 1 <= len(tfs) <= 6 or not all(t in TFS and t != "M5" for t in tfs):
-        raise HTTPException(422, "tfs must be from " + ", ".join(t for t in TFS if t != "M5"))
-    try:
-        days = int(d.get("days", 365))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "days must be a whole number")
-    if not 7 <= days <= 6000:
-        raise HTTPException(422, "Use 7 to 6000 days")
-    return JSONResponse({"started": _start(ingest_batch_job(symbols, tfs, days), "ingest_batch", f"{len(symbols) * len(tfs)} downloads")})
+    if d.get("plan"):                                          # [{"tf": "M5", "days": 365}, {"tf": "M1", "days": 83}]
+        try:
+            plan = [(str(x["tf"]).upper(), int(x["days"])) for x in d["plan"]]
+        except (TypeError, ValueError, KeyError):
+            raise HTTPException(422, "plan must be a list of {tf, days}")
+    else:
+        try:
+            days = int(d.get("days", 365))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "days must be a whole number")
+        plan = [(str(t).upper(), days) for t in (d.get("tfs") or STUDY_TFS)]
+    if not 1 <= len(plan) <= 6 or not all(t in TFS for t, _ in plan):
+        raise HTTPException(422, "tf must be one of " + ", ".join(TFS))
+    for t, dd in plan:
+        if not (7 <= dd <= (365 if t == "M5" else 6000)):
+            raise HTTPException(422, "Use 7 to 365 days for M5 and 7 to 6000 days for the other timeframes")
+    return JSONResponse({"started": _start(ingest_batch_job(symbols, plan), "ingest_batch", f"{len(symbols) * len(plan)} downloads")})
+
+
+async def api_xover(request):
+    auth.require_admin(request)
+    return JSONResponse({"started": _start(xover_job(), "xover", "EMA crossover study")})
 
 
 async def api_mtf(request):
@@ -735,9 +811,11 @@ async def api_status(request):
                                 "AND status='done' ORDER BY id DESC LIMIT 2").fetchall()
             mtfrun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='mtf' AND status='done' "
                                  "ORDER BY id DESC LIMIT 1").fetchone()
-        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun
+            xorun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='xover' AND status='done' "
+                                "ORDER BY id DESC LIMIT 1").fetchone()
+        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun
 
-    probe, ds, runs, structure, diag, tickruns, cands, mtfrun = await asyncio.to_thread(read)
+    probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun = await asyncio.to_thread(read)
     datasets = []
     for d in ds:
         rep = json.loads(d["report"])
@@ -773,6 +851,8 @@ async def api_status(request):
                                          "test_used": bool(r["test_unlocked_at"]), **condense_candidates(json.loads(r["result"]))} for r in cands],
                          "mtf": ({"id": mtfrun["id"], "finished_at": mtfrun["finished_at"], **condense_mtf(json.loads(mtfrun["result"]))}
                                  if mtfrun else None),
+                         "xover": ({"id": xorun["id"], "finished_at": xorun["finished_at"], **condense_xover(json.loads(xorun["result"]))}
+                                   if xorun else None),
                          "shadow": await asyncio.to_thread(SS.summary)})
 
 
@@ -782,6 +862,7 @@ routes = [
     Route("/api/admin/engine/ingest", api_ingest, methods=["POST"]),
     Route("/api/admin/engine/ingest/batch", api_ingest_batch, methods=["POST"]),
     Route("/api/admin/engine/mtf", api_mtf, methods=["POST"]),
+    Route("/api/admin/engine/xover", api_xover, methods=["POST"]),
     Route("/api/admin/engine/validate", api_validate, methods=["POST"]),
     Route("/api/admin/engine/baselines", api_baselines, methods=["POST"]),
     Route("/api/admin/engine/structure", api_structure, methods=["POST"]),
