@@ -234,6 +234,8 @@ async def _ingest_on(ws, symbol: str, days: int, tick_days: int, tf: int):
     candles = await _candles_patient(ws, symbol, tf, min(MAX_BARS, days * 86400 // tf))
     rows = [{"epoch": int(c["epoch"]), "open": float(c["open"]), "high": float(c["high"]), "low": float(c["low"]),
              "close": float(c["close"])} for c in candles]
+    while rows and rows[0]["epoch"] % tf:                    # Deriv's first candle can start mid-bar (adjust_start_time)
+        rows.pop(0)
     if rows and rows[-1]["epoch"] + tf > time.time():
         rows.pop()                                           # the newest candle is still forming
     await asyncio.to_thread(store.upsert_candles, symbol, tf, rows)

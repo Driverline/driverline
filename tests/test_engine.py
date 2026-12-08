@@ -481,6 +481,32 @@ def test_long_download_waits_out_the_rate_limit_and_keeps_its_pages():
     assert len(rows) >= 1900 and [r["epoch"] for r in rows] == sorted({r["epoch"] for r in rows})
 
 
+def test_a_first_candle_that_starts_mid_bar_is_dropped_not_stored():
+    ws = _patch({"R_25": "Volatility 25 Index"})
+    real_send = ws.send
+
+    async def odd(raw):
+        await real_send(raw)
+        if json.loads(raw).get("style") == "candles" and json.loads(raw)["end"] == "latest":
+            pass
+    ws.send = odd
+    real_recv = ws.recv
+
+    async def recv():
+        r = json.loads(await real_recv())
+        if "candles" in r and r["candles"] and r["candles"][0]["epoch"] % 300 == 0 and not getattr(ws, "done", False):
+            ws.done = True
+            r["candles"][0]["epoch"] -= 0                    # keep the page; the oldest page's first candle is made odd below
+        if "candles" in r and r["candles"] and len(r["candles"]) < 1000:
+            r["candles"][0]["epoch"] += 5
+        return json.dumps(r)
+    ws.recv = recv
+    _run(jobs.ingest_job("R_25", 7, 0, 300))
+    rows = store.load_candles("R_25", 300)
+    assert rows and all(r["epoch"] % 300 == 0 for r in rows)
+    assert store.latest_dataset("R_25", 300)["status"] != "invalid"
+
+
 def test_batch_accepts_per_timeframe_days_and_waits_out_deriv_rate_limits():
     _patch({"R_25": "Volatility 25 Index"})
     real, calls = jobs._ingest_on, []
