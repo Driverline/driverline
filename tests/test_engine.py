@@ -463,6 +463,24 @@ def _validate_with(sym, tf):
     _run(jobs.validate_job(sym, tf))
 
 
+def test_long_download_waits_out_the_rate_limit_and_keeps_its_pages():
+    ws = _patch({"R_25": "Volatility 25 Index"})
+    real_send, n = ws.send, [0]
+
+    async def flaky(raw):
+        if json.loads(raw).get("style") == "candles":
+            n[0] += 1
+            if n[0] in (2, 4):
+                ws.queue.append({"error": {"message": "You have reached the rate limit for ticks_history_expensive."}})
+                return
+        await real_send(raw)
+    ws.send = flaky
+    _run(jobs.ingest_job("R_25", 7, 0, 300))
+    assert n[0] == 5                                          # three pages plus two refused and repeated requests
+    rows = store.load_candles("R_25", 300)
+    assert len(rows) >= 1900 and [r["epoch"] for r in rows] == sorted({r["epoch"] for r in rows})
+
+
 def test_batch_accepts_per_timeframe_days_and_waits_out_deriv_rate_limits():
     _patch({"R_25": "Volatility 25 Index"})
     real, calls = jobs._ingest_on, []

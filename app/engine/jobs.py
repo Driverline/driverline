@@ -194,12 +194,44 @@ def _validate_and_register(symbol: str, tf: int = TF) -> dict:
     return {"dataset_id": did, "status": report["status"], "reasons": report["reasons"], "rows": len(rows)}
 
 
+PAGE_PAUSE = 1.2          # seconds between history pages: Deriv limits bulk history ("ticks_history_expensive")
+RATE_WAIT = 30            # seconds to wait when Deriv says the limit is reached, then carry on from the same page
+RATE_WAITS = 40           # about 20 minutes of waiting per download before giving up
+
+
+async def _candles_patient(ws, symbol: str, tf: int, count: int) -> list:
+    """Like deriv._candles, but paced for long downloads: a rate-limit answer makes it wait and retry the SAME page,
+    keeping every page already received, instead of failing the whole download."""
+    got, end, waits = {}, "latest", 0
+    while len(got) < count:
+        try:
+            resp = await deriv._request(ws, {"ticks_history": symbol, "adjust_start_time": 1, "count": min(1000, count - len(got)),
+                                             "end": end, "style": "candles", "granularity": tf}, expect="candles")
+        except RuntimeError as e:
+            if "rate limit" in str(e).lower() and waits < RATE_WAITS:
+                waits += 1
+                _state["detail"] = f"downloading {symbol}: {len(got)} of {count} candles (waiting out Deriv's rate limit)"
+                await asyncio.sleep(RATE_WAIT)
+                continue
+            raise
+        page = resp["candles"]
+        before = len(got)
+        for c in page:
+            got[int(c["epoch"])] = c
+        if not page or len(got) == before:
+            break
+        end = int(page[0]["epoch"]) - 1
+        _state["detail"] = f"downloading {symbol}: {len(got)} of {count} candles"
+        await asyncio.sleep(PAGE_PAUSE)
+    return [got[k] for k in sorted(got)][-count:]
+
+
 async def _ingest_on(ws, symbol: str, days: int, tick_days: int, tf: int):
     """Downloads one symbol and timeframe over an open connection, then validates and registers it."""
     if symbol not in await _active(ws):
         raise RuntimeError(f"{symbol} is not on Deriv's active symbol list. Run the probe to see the real codes.")
     _state["detail"] = f"downloading {symbol} candles"
-    candles = sorted(await deriv._candles(ws, symbol, tf, min(MAX_BARS, days * 86400 // tf)), key=lambda x: int(x["epoch"]))
+    candles = await _candles_patient(ws, symbol, tf, min(MAX_BARS, days * 86400 // tf))
     rows = [{"epoch": int(c["epoch"]), "open": float(c["open"]), "high": float(c["high"]), "low": float(c["low"]),
              "close": float(c["close"])} for c in candles]
     if rows and rows[-1]["epoch"] + tf > time.time():
