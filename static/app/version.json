@@ -1,25 +1,25 @@
 {
-  "versionCode": 1833,
-  "versionName": "0.29.3.1833",
-  "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1833/TradeLens-Connect-Latest.apk",
-  "sha256": "c08e514554d543b0effbd6baa598e8ce3fd4ecab74259c9c32eb4e67bca87022",
-  "size": 55156247,
-  "changelog": "Silent in-app updates via the TradeLens update manifest, and the side menu no longer lists TradeLens twice (the hub is now TradeLens Hub).",
+  "versionCode": 1834,
+  "versionName": "0.29.3.1834",
+  "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1834/TradeLens-Connect-Latest.apk",
+  "sha256": "9dc358155f229ff9a442d436e1199e907ea2a2751328a8a55d02d47ee32f9588",
+  "size": 55172627,
+  "changelog": "Every row of the TradeLens tab now has its own icon instead of the shared TradeLens glyph.",
   "critical": false,
   "variants": [
     {
       "flavor": "Latest",
       "minSdk": 33,
-      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1833/TradeLens-Connect-Latest.apk",
-      "sha256": "c08e514554d543b0effbd6baa598e8ce3fd4ecab74259c9c32eb4e67bca87022",
-      "size": 55156247
+      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1834/TradeLens-Connect-Latest.apk",
+      "sha256": "9dc358155f229ff9a442d436e1199e907ea2a2751328a8a55d02d47ee32f9588",
+      "size": 55172627
     },
     {
       "flavor": "Qrs",
       "minSdk": 29,
-      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1833/TradeLens-Connect-QRS.apk",
-      "sha256": "beabd142f6b1e016833020adde4f0c9e9119979010ce2dd34575c2c7998abe4b",
-      "size": 56739101
+      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1834/TradeLens-Connect-QRS.apk",
+      "sha256": "971674ed3e09ef83df39cada55bd58b279d327d436c319cdcb41b36e14454b27",
+      "size": 56739097
     }
   ]
 }
