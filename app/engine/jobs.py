@@ -447,21 +447,32 @@ def _mtf_sync():
         raise
 
 
+class _Lazy:
+    """Candles of one symbol, loaded from the database only when asked for and never kept: the whole study holds well
+    over a million candles, which does not fit in the memory of a small server all at once."""
+    def __init__(self, sym, have):
+        self.sym, self.have = sym, have
+
+    def get(self, name):
+        return store.load_candles(self.sym, TFS[name]) if name in self.have else None
+
+
 def _xover_sync():
     data, shas = {}, {}
     for sym in XO.SYMBOLS:
-        have = {}
+        have = set()
         for name in ("M1", "M5", "H1", "H4"):
             ds = store.latest_dataset(sym, TFS[name])
             if not ds or ds["status"] == "invalid":
                 continue
-            bars = store.load_candles(sym, TFS[name])
+            bars = store.load_candles(sym, TFS[name])        # check now, one series at a time, then let it go
             if VAL.dataset_hash(bars) != ds["sha256"]:
                 raise RuntimeError(f"The stored {sym} {name} candles changed since they were validated. Validate again first.")
-            have[name] = bars
+            bars = None
+            have.add(name)
             shas[f"{sym}|{name}"] = ds["sha256"][:12]
         if have:
-            data[sym] = have
+            data[sym] = _Lazy(sym, have)
     if not data:
         raise RuntimeError("No usable candles are stored. Download H1/H4 (and M5/M1 for the scalps) first.")
     key = "|".join(f"{k}={v}" for k, v in sorted(shas.items()))

@@ -128,6 +128,19 @@ def test_stage_one_has_no_stops_and_stage_two_is_chosen_on_development_only():
     assert again["configs"] == res["configs"]                                            # reproducible
 
 
+def test_loading_candles_on_demand_gives_the_same_study():
+    class Lazy:
+        def __init__(self, d): self.d, self.loads = d, 0
+        def get(self, name):
+            self.loads += 1
+            return self.d.get(name)
+    eager = data((21, 22, 23), 0.2, 150)
+    lazy = {k: Lazy(v) for k, v in eager.items()}
+    a, b = XO.run_study(eager, "lazy"), XO.run_study(lazy, "lazy")
+    assert a["configs"] == b["configs"] and a["missing"] == b["missing"]
+    assert all(v.loads > 0 for v in lazy.values()) and "B_M15" in b["configs"]      # M15 was derived from M5 through the loader
+
+
 def test_trades_stay_inside_their_segment():
     bars = series(6000, 9, 300, drift=0.1, regime=200)
     d = XO.build_trades(bars, 10, 21, 300)

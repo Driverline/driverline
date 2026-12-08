@@ -247,7 +247,14 @@ def run_config(cfg_id: str, per_symbol: dict, key: str) -> dict:
     """per_symbol[sym] = bars of this configuration's timeframe. Development and validation only."""
     fast, slow, tfname, secs = CONFIGS[cfg_id]
     warm = warmup((fast, slow))
-    built = {s: build_trades(bars, fast, slow, warm) for s, bars in per_symbol.items()}
+    built = {}
+    for s, src in per_symbol.items():                       # one symbol's candles in memory at a time
+        bars = src() if callable(src) else src
+        if bars and len(bars) > warm + 300:
+            built[s] = build_trades(bars, fast, slow, warm)
+        bars = None
+    if not built:
+        return None
     n_min = min(d["n"] for d in built.values())
     bounds = {k: (lo + warm, hi + warm) for k, (lo, hi) in RS.split_bounds(n_min - warm).items() if k != "test"}
     groups = {s: [s] for s in built}
@@ -281,6 +288,9 @@ def run_config(cfg_id: str, per_symbol: dict, key: str) -> dict:
             gres.setdefault("_trades", {})[seg] = [(s, t) for _, s, t in rows]
         res["groups"][g] = gres
         res["groups"][g]["_members"] = members
+    for d in built.values():                                # the price arrays are only needed for the baselines above
+        for k in ("o", "h", "l", "c", "e"):
+            d[k] = None
     res["_built"] = built
     res["_bounds"] = bounds
     return res
@@ -321,21 +331,25 @@ def holm_family(res_by_cfg: dict) -> dict:
 
 
 def run_study(data: dict, key: str) -> dict:
-    """data[sym] = {'M1': bars, 'M5': bars, 'M15': bars (optional), 'H1': bars, 'H4': bars}. Missing series are reported, not guessed."""
+    """data[sym] = {'M1': bars, 'M5': bars, 'M15': bars (optional), 'H1': bars, 'H4': bars}, or any object with .get(name) that
+    loads a series on demand (so only one series is held in memory at a time). Missing series are reported, not guessed."""
     res_by_cfg, missing = {}, {}
     for cid, (fast, slow, tfname, secs) in CONFIGS.items():
-        per = {}
-        for sym, tf in data.items():
-            bars = tf.get(tfname)
-            if bars is None and tfname == "M15" and tf.get("M5"):
-                bars = aggregate(tf["M5"], 900, 300)
-            if bars and len(bars) > warmup((fast, slow)) + 300:
-                per[sym] = bars
-        if len(per) < 1:
+        def loader(tf, tfname=tfname):
+            def get():
+                bars = tf.get(tfname)
+                if bars is None and tfname == "M15":
+                    m5 = tf.get("M5")
+                    bars = aggregate(m5, 900, 300) if m5 else None
+                return bars
+            return get
+        per = {sym: loader(tf) for sym, tf in data.items()}
+        r = run_config(cid, per, key)
+        if r is None:
             missing[cid] = f"no {tfname} candles stored"
             continue
-        res_by_cfg[cid] = run_config(cid, per, key)
-        stage2(res_by_cfg[cid], key)
+        res_by_cfg[cid] = r
+        stage2(r, key)
     adj = holm_family(res_by_cfg)
     passed = []
     for cid, res in res_by_cfg.items():
