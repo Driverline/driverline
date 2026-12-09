@@ -323,6 +323,21 @@ async function loadEngine(box){
         if(x.stage2)box.append(el('div','mut','   stage 2 chosen on development: '+x.stage2.chosen+' \u00b7 development '+x.stage2.chosen_dev+' \u00b7 validation '+x.stage2.chosen_val+' \u00b7 without stops, validation '+x.stage2.base_val));
       });
     }
+    box.append(el('h2','','Pivot anticipation study (can an oscillator reading anticipate a ZigZag 150 / 8/5/3 meeting pivot?)'));
+    box.append(el('div','mut','Tests RSI, Stochastic, MACD, CCI, momentum, distance from EMA 21 and the run since the last ZigZag 150 vertex. A reading only counts if it predicts a meeting pivot better than simply being at a new 150-bar extreme. Then trades from the trigger with a stop and a take-profit grid chosen on development data only. Development and validation data only. Needs the M5 downloads.'));
+    box.append(run('Run the pivot anticipation study','/antic',{},'Run the pre-registered pivot anticipation study on the stored M5 candles? It uses development and validation data only and can take a few minutes.'));
+    if(r.antic){
+      const m=r.antic;box.append(el('div','warn','Run '+m.id+' \u00b7 '+dt(m.finished_at)+' \u00b7 '+m.verdict));
+      Object.entries(m.missing||{}).forEach(([k,v])=>box.append(el('div','mut',k+': '+v)));
+      Object.entries(m.meeting_pivots||{}).forEach(([s,o])=>box.append(el('div','mut',s+': '+o.low+' meeting lows and '+o.high+' meeting highs found in hindsight')));
+      box.append(el('div','mut','Hindsight ceiling = buying the exact meeting low and selling the exact meeting high (not tradable). Other rows: pivot chance after the reading enters its lowest-20% band, then the trades from it (average ATR per trade, random = the same trades at random times, stage 2 = stop/target chosen on development).'));
+      (m.rows||[]).forEach(x=>{
+        if(x.kind==='oracle'){box.append(el('div','mut',x.group+' hindsight ceiling \u00b7 development '+x.dev+' \u00b7 validation '+x.val));return;}
+        box.append(el('div',x.meets?'win':(x.passes?'warn':'mut'),x.group+' '+x.name+(x.passes?' \u00b7 BEATS THE CONTROL':'')+(x.meets?' \u00b7 MEETS THE RULES':'')+' \u00b7 trades: development '+x.dev+' \u00b7 validation '+x.val+' \u00b7 random '+(x.random_dev==null?'-':x.random_dev.toFixed(3))+' / '+(x.random_val==null?'-':x.random_val.toFixed(3))));
+        if(x.name!=='NEW150')box.append(el('div','mut','   development: '+x.uplift_dev+' \u00b7 validation: '+x.uplift_val));
+        box.append(el('div','mut','   followed by a pivot (validation) '+(x.followed==null?'-':(x.followed*100).toFixed(1)+'%')+' \u00b7 price fell '+(x.fall_median==null?'-':x.fall_median.toFixed(2))+' ATR (90% under '+(x.fall_p90==null?'-':x.fall_p90.toFixed(2))+') before the pivot \u00b7 stage 2 chosen on development: '+x.stage2.chosen+' \u00b7 development '+x.stage2.chosen_dev+' \u00b7 validation '+x.stage2.chosen_val+' \u00b7 without stops, validation '+x.stage2.base_val));
+      });
+    }
     box.append(el('h2','','Multi-timeframe ZigZag/fractal study (R_25, R_50, R_75, stpRNG)'));
     box.append(el('div','mut','Your H1 ZigZag + H4 fractal method, tested on development and validation data only (the untouched test is never used here). Needs the H4 and H1 downloads.'));
     box.append(run('Run the multi-timeframe study','/mtf',{},'Run the pre-registered multi-timeframe study on R_25, R_50, R_75 and stpRNG? It uses development and validation data only and takes under a minute.'));

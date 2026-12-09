@@ -15,7 +15,7 @@ from .. import auth, deriv
 from ..config import DERIV_WS_URL
 from . import features as FT
 from . import research as RS
-from . import candidates as CA, diagnostics as DG, meet as ME, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
+from . import antic as AN, candidates as CA, diagnostics as DG, meet as ME, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
 
 TF = 300      # the stored timeframe: M5
 # Symbols we expect to exist. The codes are NOT confirmed: the probe checks them against Deriv's live symbol list, and
@@ -516,6 +516,68 @@ def condense_xover(res: dict) -> dict:
     return {"verdict": res.get("verdict"), "rows": rows, "missing": res.get("missing"), "bounds": {k: v["bounds"] for k, v in res.get("configs", {}).items()}}
 
 
+def _antic_sync():
+    data, shas = {}, {}
+    for sym in AN.SYMBOLS:
+        ds = store.latest_dataset(sym, TFS["M5"])
+        if not ds or ds["status"] == "invalid":
+            continue
+        bars = store.load_candles(sym, TFS["M5"])            # check now, one series at a time, then let it go
+        if VAL.dataset_hash(bars) != ds["sha256"]:
+            raise RuntimeError(f"The stored {sym} M5 candles changed since they were validated. Validate again first.")
+        bars = None
+        data[sym] = _Lazy(sym, {"M5"})
+        shas[f"{sym}|M5"] = ds["sha256"][:12]
+    if not data:
+        raise RuntimeError("No usable M5 candles are stored. Download M5 first.")
+    key = "|".join(f"{k}={v}" for k, v in sorted(shas.items()))
+    store.register_model("hypothesis", "hypothesis:pivot_anticipation", 1, {
+        "description": AN.__doc__.split("\n\n")[0], "features": list(AN.FEATURES), "control": AN.CONTROL, "band": AN.BAND,
+        "horizon_bars": AN.H, "hold_bars": AN.HOLD, "stage1": "excess hit share over a new-150-bar-extreme control, Holm over features x groups",
+        "stage2_grid": {"stops_atr": list(XO.STOPS), "targets_atr": list(XO.TARGETS)}, "min_validation_events": AN.MIN_VAL_EVENTS,
+        "min_validation_trades": AN.MIN_VAL_TRADES, "segments": ["dev", "val"]},
+        FT.feature_spec_hash(), store.file_hash(AN.__file__))
+    run_id = store.start_run("antic", None, None, params={"datasets": shas})
+    try:
+        res = AN.run_study(data, key)
+        res["datasets"] = shas
+        store.finish_run(run_id, res)
+    except Exception:
+        store.finish_run(run_id, {"error": "run failed"}, ok=False)
+        raise
+
+
+async def antic_job():
+    _state["detail"] = "running the pivot anticipation study"
+    await asyncio.to_thread(_antic_sync)
+
+
+def condense_antic(res: dict) -> dict:
+    f = lambda m: "no trades" if not m or not m.get("n") else (f"n={m['n']} {m['avg_r']:+.3f} ATR" + (
+        f" [{m['ci95'][0]:+.3f}, {m['ci95'][1]:+.3f}]" if m.get("ci95") else "") + f" win {m['hit'] * 100:.0f}%")
+    u = lambda m: "-" if not m or not m.get("events") else (
+        f"{m['events']} events, pivot follows {m['hit_share'] * 100:.1f}% vs {m['base_share'] * 100:.1f}% at a new 150-bar extreme"
+        + (f" (all bars {m['all_bars_share'] * 100:.1f}%)" if m.get("all_bars_share") is not None else "")
+        + (f", excess {m['avg'] * 100:+.2f} pts [{m['ci95'][0] * 100:+.2f}, {m['ci95'][1] * 100:+.2f}]" if m.get("ci95") else ""))
+    rows = []
+    for g, gr in res.get("groups", {}).items():
+        rows.append({"group": g, "kind": "oracle", "name": "hindsight ceiling", "dev": f(gr["oracle"]["dev"]), "val": f(gr["oracle"]["val"])})
+        for name, c in gr["trades"].items():
+            up = gr["uplift"].get(name) or {}
+            s2, pf = c.get("stage2") or {}, c.get("pivot_follow") or {}
+            cell = lambda m: "-" if not m else f"stop {m.get('stop')} / target {m.get('target')}"
+            rows.append({"group": g, "kind": "feature", "name": name, "uplift_dev": u(up.get("dev")), "uplift_val": u(up.get("val")),
+                         "passes": up.get("passes"), "meets": c.get("meets_rules"), "dev": f(c["stage1"]["dev"]), "val": f(c["stage1"]["val"]),
+                         "random_dev": c["baseline"]["dev"].get("avg_r"), "random_val": c["baseline"]["val"].get("avg_r"),
+                         "followed": (pf.get("val") or {}).get("followed_by_pivot"),
+                         "fall_median": (pf.get("val") or {}).get("fall_before_pivot_median"),
+                         "fall_p90": (pf.get("val") or {}).get("fall_before_pivot_p90"),
+                         "stage2": {"chosen": cell(s2.get("chosen_dev")), "chosen_dev": f(s2.get("chosen_dev")),
+                                    "chosen_val": f(s2.get("chosen_val")), "base_val": f(s2.get("base_val"))}})
+    return {"verdict": res.get("verdict"), "rows": rows, "missing": res.get("missing"), "meeting_pivots": res.get("meeting_pivots"),
+            "bounds": res.get("bounds")}
+
+
 def _meet_sync():
     data, shas = {}, {}
     for sym in ME.SYMBOLS:
@@ -784,6 +846,11 @@ async def api_xover(request):
     return JSONResponse({"started": _start(xover_job(), "xover", "EMA crossover study")})
 
 
+async def api_antic(request):
+    auth.require_admin(request)
+    return JSONResponse({"started": _start(antic_job(), "antic", "Pivot anticipation study")})
+
+
 async def api_meet(request):
     auth.require_admin(request)
     return JSONResponse({"started": _start(meet_job(), "meet", "ZigZag/EMA meeting study")})
@@ -927,9 +994,11 @@ async def api_status(request):
                                 "ORDER BY id DESC LIMIT 1").fetchone()
             merun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='meet' AND status='done' "
                                 "ORDER BY id DESC LIMIT 1").fetchone()
-        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun, merun
+            anrun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='antic' AND status='done' "
+                                "ORDER BY id DESC LIMIT 1").fetchone()
+        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun, merun, anrun
 
-    probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun, merun = await asyncio.to_thread(read)
+    probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun, merun, anrun = await asyncio.to_thread(read)
     datasets = []
     for d in ds:
         rep = json.loads(d["report"])
@@ -969,6 +1038,8 @@ async def api_status(request):
                                    if xorun else None),
                          "meet": ({"id": merun["id"], "finished_at": merun["finished_at"], **condense_meet(json.loads(merun["result"]))}
                                   if merun else None),
+                         "antic": ({"id": anrun["id"], "finished_at": anrun["finished_at"], **condense_antic(json.loads(anrun["result"]))}
+                                   if anrun else None),
                          "shadow": await asyncio.to_thread(SS.summary)})
 
 
@@ -980,6 +1051,7 @@ routes = [
     Route("/api/admin/engine/mtf", api_mtf, methods=["POST"]),
     Route("/api/admin/engine/xover", api_xover, methods=["POST"]),
     Route("/api/admin/engine/meet", api_meet, methods=["POST"]),
+    Route("/api/admin/engine/antic", api_antic, methods=["POST"]),
     Route("/api/admin/engine/validate", api_validate, methods=["POST"]),
     Route("/api/admin/engine/baselines", api_baselines, methods=["POST"]),
     Route("/api/admin/engine/structure", api_structure, methods=["POST"]),

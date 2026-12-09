@@ -132,3 +132,6 @@ Unset `DRIVERLINE_ENGINE_SHADOW` (or set it to 0) and redeploy to stop the shado
 
 ## ZigZag/EMA meeting study
 See docs/MEET_STUDY.md. Job `meet`, route `/api/admin/engine/meet`, status field `meet`.
+
+## Pivot anticipation study
+See docs/ANTIC_STUDY.md. Job `antic`, route `/api/admin/engine/antic`, status field `antic`.
