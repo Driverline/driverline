@@ -308,6 +308,21 @@ async function loadEngine(box){
         box.append(el('div','mut','   stage 2 chosen on development: '+x.stage2.chosen+' \u00b7 development '+x.stage2.chosen_dev+' \u00b7 validation '+x.stage2.chosen_val+' \u00b7 without stops, validation '+x.stage2.base_val));
       });
     }
+    box.append(el('h2','','ZigZag/EMA meeting study (EMA 10/21 cross at a ZigZag 8/5/3 + ZigZag 150 meeting point, M5)'));
+    box.append(el('div','mut','Does an EMA 10/21 cross within 12 bars of a point where both zigzags show the same low or high mark a tradable turn? Stage 1 has no stops or targets (buy at a meeting low, flip at the next meeting high). Stage 2 tests stops beyond the pivot and a fixed grid, chosen on development data only. Development and validation data only. Needs the M5 downloads.'));
+    box.append(run('Run the ZigZag/EMA meeting study','/meet',{},'Run the pre-registered ZigZag/EMA meeting study on the stored M5 candles? It uses development and validation data only and can take a few minutes.'));
+    if(r.meet){
+      const m=r.meet;box.append(el('div','warn','Run '+m.id+' \u00b7 '+dt(m.finished_at)+' \u00b7 '+m.verdict));
+      Object.entries(m.missing||{}).forEach(([k,v])=>box.append(el('div','mut',k+': '+v)));
+      const pc=v=>v==null?'-':(v*100).toFixed(0)+'%';
+      Object.entries(m.observation||{}).forEach(([s,o])=>box.append(el('div','mut',s+' observation: '+o.zz150_pivots+' ZigZag 150 pivots; EMA cross within 12 bars after the pivot '+pc(o.cross_within_12_after)+' (random bars '+pc(o.chance_within_12_after)+'); pivot shown on the chart after '+(o.bars_until_shown_median==null?'-':o.bars_until_shown_median)+' bars (median); fractal on the pivot '+pc(o.fractal_on_pivot)+'; meeting signals '+(o.meet_signals==null?'-':o.meet_signals))));
+      box.append(el('div','mut','Average result per trade in ATR units, 95% interval, win rate and profit factor. Random = the same trades at random times. Cells: ALL = every cross, Z8/Z150 = near one zigzag, MEET0/MEET3 = both zigzags on the same bar / within 3 bars; E1 = until the next opposite meeting, E2 = until the next opposite cross.'));
+      (m.rows||[]).forEach(x=>{
+        box.append(el('div',x.meets?'win':'mut',x.group+' '+x.cell+' \u00b7 development '+x.dev+' \u00b7 validation '+x.val+' \u00b7 random '+(x.random_dev==null?'-':x.random_dev.toFixed(3))+' / '+(x.random_val==null?'-':x.random_val.toFixed(3))+(x.meets?' \u00b7 MEETS THE RULES':'')));
+        if(x.buy_val!==undefined)box.append(el('div','mut','   buys (validation) '+x.buy_val+' \u00b7 sells (validation) '+x.sell_val+' \u00b7 winners dip '+(x.win_mae_median==null?'-':x.win_mae_median.toFixed(2))+' ATR (90% under '+(x.win_mae_p90==null?'-':x.win_mae_p90.toFixed(2))+') \u00b7 losers were up '+(x.lose_mfe_median==null?'-':x.lose_mfe_median.toFixed(2))+' ATR first'));
+        if(x.stage2)box.append(el('div','mut','   stage 2 chosen on development: '+x.stage2.chosen+' \u00b7 development '+x.stage2.chosen_dev+' \u00b7 validation '+x.stage2.chosen_val+' \u00b7 without stops, validation '+x.stage2.base_val));
+      });
+    }
     box.append(el('h2','','Multi-timeframe ZigZag/fractal study (R_25, R_50, R_75, stpRNG)'));
     box.append(el('div','mut','Your H1 ZigZag + H4 fractal method, tested on development and validation data only (the untouched test is never used here). Needs the H4 and H1 downloads.'));
     box.append(run('Run the multi-timeframe study','/mtf',{},'Run the pre-registered multi-timeframe study on R_25, R_50, R_75 and stpRNG? It uses development and validation data only and takes under a minute.'));

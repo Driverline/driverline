@@ -459,6 +459,39 @@ def test_ema_crossover_study_job_runs_on_stored_candles():
         assert "changed since" in str(e)
 
 
+def test_zigzag_ema_meeting_study_job_runs_on_stored_m5():
+    with __import__("contextlib").closing(store.db()) as con:   # earlier tests leave M5/M1 candles behind
+        con.execute("DELETE FROM market_candles WHERE tf IN (60, 300)")
+        con.execute("DELETE FROM research_datasets WHERE tf IN (60, 300)")
+        con.commit()
+    rnd = random.Random(23)
+    t0 = 1_760_000_000 // 300 * 300
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, m5 = 1000.0, []
+        for i in range(6000):
+            o = p
+            p = o + rnd.gauss(0, 0.4)
+            m5.append({"epoch": t0 + i * 300, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        store.upsert_candles(sym, 300, m5)
+        _validate_with(sym, 300)
+    _run(jobs.meet_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='meet' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:zigzag_ema_meeting'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in json.dumps(res["bounds"]).lower().replace("untouched", "")
+    c = jobs.condense_meet(res)
+    assert c["verdict"] and any(x["group"] == "R_50" and x["cell"] == "MEET0|E1" for x in c["rows"])
+    json.dumps(c)
+    store.upsert_candles("R_25", 300, [{"epoch": t0 + 300 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])
+    try:
+        _run(jobs.meet_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+
+
 def _validate_with(sym, tf):
     _run(jobs.validate_job(sym, tf))
 

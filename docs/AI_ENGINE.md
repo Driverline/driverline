@@ -129,3 +129,6 @@ Unset `DRIVERLINE_ENGINE_SHADOW` (or set it to 0) and redeploy to stop the shado
 
 ## EMA crossover study
 `app/engine/xover.py`, job `xover_job`, route `POST /api/admin/engine/xover`, status field `xover`. See `docs/XOVER_STUDY.md`. Run kind `xover`; hypothesis model `hypothesis:ema_crossover`.
+
+## ZigZag/EMA meeting study
+See docs/MEET_STUDY.md. Job `meet`, route `/api/admin/engine/meet`, status field `meet`.

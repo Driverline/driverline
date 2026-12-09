@@ -15,7 +15,7 @@ from .. import auth, deriv
 from ..config import DERIV_WS_URL
 from . import features as FT
 from . import research as RS
-from . import candidates as CA, diagnostics as DG, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
+from . import candidates as CA, diagnostics as DG, meet as ME, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
 
 TF = 300      # the stored timeframe: M5
 # Symbols we expect to exist. The codes are NOT confirmed: the probe checks them against Deriv's live symbol list, and
@@ -516,6 +516,68 @@ def condense_xover(res: dict) -> dict:
     return {"verdict": res.get("verdict"), "rows": rows, "missing": res.get("missing"), "bounds": {k: v["bounds"] for k, v in res.get("configs", {}).items()}}
 
 
+def _meet_sync():
+    data, shas = {}, {}
+    for sym in ME.SYMBOLS:
+        ds = store.latest_dataset(sym, TFS["M5"])
+        if not ds or ds["status"] == "invalid":
+            continue
+        bars = store.load_candles(sym, TFS["M5"])            # check now, one series at a time, then let it go
+        if VAL.dataset_hash(bars) != ds["sha256"]:
+            raise RuntimeError(f"The stored {sym} M5 candles changed since they were validated. Validate again first.")
+        bars = None
+        data[sym] = _Lazy(sym, {"M5"})
+        shas[f"{sym}|M5"] = ds["sha256"][:12]
+    if not data:
+        raise RuntimeError("No usable M5 candles are stored. Download M5 first.")
+    key = "|".join(f"{k}={v}" for k, v in sorted(shas.items()))
+    store.register_model("hypothesis", "hypothesis:zigzag_ema_meeting", 1, {
+        "description": ME.__doc__.split("\n\n")[0], "zigzags": {"z8": list(ME.Z8), "z150": list(ME.Z150)}, "ema": [10, 21],
+        "window_bars": ME.WINDOW, "filters": list(ME.FILTERS), "exits": list(ME.EXITS), "primary": list(ME.PRIMARY),
+        "stage2": "ATR grid plus pivot stops, chosen on development only", "min_validation_trades": ME.MIN_VAL_TRADES,
+        "segments": ["dev", "val"], "baseline": "random entries, same side and holding time"},
+        FT.feature_spec_hash(), store.file_hash(ME.__file__))
+    run_id = store.start_run("meet", None, None, params={"datasets": shas})
+    try:
+        res = ME.run_study(data, key)
+        res["datasets"] = shas
+        store.finish_run(run_id, res)
+    except Exception:
+        store.finish_run(run_id, {"error": "run failed"}, ok=False)
+        raise
+
+
+async def meet_job():
+    _state["detail"] = "running the ZigZag/EMA meeting study"
+    await asyncio.to_thread(_meet_sync)
+
+
+def condense_meet(res: dict) -> dict:
+    f = lambda m: "no trades" if not m or not m.get("n") else (f"n={m['n']} {m['avg_r']:+.3f} ATR" + (
+        f" [{m['ci95'][0]:+.3f}, {m['ci95'][1]:+.3f}]" if m.get("ci95") else "") + f" win {m['hit'] * 100:.0f}%" + (
+        f" PF {m['profit_factor']:.2f}" if m.get("profit_factor") else ""))
+    rows = []
+    for g, cells in res.get("groups", {}).items():
+        for name, c in cells.items():
+            s1, s2 = c["stage1"], c.get("stage2") or {}
+            row = {"group": g, "cell": name, "dev": f(s1["dev"]), "val": f(s1["val"]),
+                   "random_dev": c["baseline"]["dev"].get("avg_r"), "random_val": c["baseline"]["val"].get("avg_r"),
+                   "meets": c.get("meets_rules")}
+            if c.get("direction"):
+                row["buy_val"], row["sell_val"] = f(c["direction"]["val"]["buy"]), f(c["direction"]["val"]["sell"])
+            ex = (c.get("excursions") or {}).get("dev")
+            if ex:
+                row["win_mae_median"], row["win_mae_p90"] = ex["winners"]["mae_median"], ex["winners"]["mae_p90"]
+                row["lose_mfe_median"] = ex["losers"]["mfe_median"]
+            if s2:
+                cell = lambda m: "-" if not m else f"stop {m.get('stop')} / target {m.get('target')}"
+                row["stage2"] = {"chosen": cell(s2.get("chosen_dev")), "chosen_dev": f(s2.get("chosen_dev")),
+                                 "chosen_val": f(s2.get("chosen_val")), "base_val": f(s2.get("base_val"))}
+            rows.append(row)
+    return {"verdict": res.get("verdict"), "rows": rows, "missing": res.get("missing"), "observation": res.get("observation"),
+            "bounds": res.get("bounds"), "window": res.get("window")}
+
+
 async def mtf_job():
     _state["detail"] = "running the multi-timeframe study"
     await asyncio.to_thread(_mtf_sync)
@@ -722,6 +784,11 @@ async def api_xover(request):
     return JSONResponse({"started": _start(xover_job(), "xover", "EMA crossover study")})
 
 
+async def api_meet(request):
+    auth.require_admin(request)
+    return JSONResponse({"started": _start(meet_job(), "meet", "ZigZag/EMA meeting study")})
+
+
 async def api_mtf(request):
     auth.require_admin(request)
     return JSONResponse({"started": _start(mtf_job(), "mtf", "multi-timeframe study")})
@@ -858,9 +925,11 @@ async def api_status(request):
                                  "ORDER BY id DESC LIMIT 1").fetchone()
             xorun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='xover' AND status='done' "
                                 "ORDER BY id DESC LIMIT 1").fetchone()
-        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun
+            merun = con.execute("SELECT id, result, finished_at FROM research_runs WHERE kind='meet' AND status='done' "
+                                "ORDER BY id DESC LIMIT 1").fetchone()
+        return probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun, merun
 
-    probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun = await asyncio.to_thread(read)
+    probe, ds, runs, structure, diag, tickruns, cands, mtfrun, xorun, merun = await asyncio.to_thread(read)
     datasets = []
     for d in ds:
         rep = json.loads(d["report"])
@@ -898,6 +967,8 @@ async def api_status(request):
                                  if mtfrun else None),
                          "xover": ({"id": xorun["id"], "finished_at": xorun["finished_at"], **condense_xover(json.loads(xorun["result"]))}
                                    if xorun else None),
+                         "meet": ({"id": merun["id"], "finished_at": merun["finished_at"], **condense_meet(json.loads(merun["result"]))}
+                                  if merun else None),
                          "shadow": await asyncio.to_thread(SS.summary)})
 
 
@@ -908,6 +979,7 @@ routes = [
     Route("/api/admin/engine/ingest/batch", api_ingest_batch, methods=["POST"]),
     Route("/api/admin/engine/mtf", api_mtf, methods=["POST"]),
     Route("/api/admin/engine/xover", api_xover, methods=["POST"]),
+    Route("/api/admin/engine/meet", api_meet, methods=["POST"]),
     Route("/api/admin/engine/validate", api_validate, methods=["POST"]),
     Route("/api/admin/engine/baselines", api_baselines, methods=["POST"]),
     Route("/api/admin/engine/structure", api_structure, methods=["POST"]),
