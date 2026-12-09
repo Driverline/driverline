@@ -532,19 +532,24 @@ async def me_get(request):
     with closing(ea.db()) as con:
         ends = subscribed(con, u["id"])
         mid = master_id(con)
-        accts = []
+        accts, conn = [], {}
         for a in ea.user_accounts(con, u["id"]):
             m = con.execute("SELECT * FROM copy_members WHERE account_id=?", (a["id"],)).fetchone()
             rules = ea.get_rules(con, a["id"])
             st, specs = _state(con, a["id"])
             cap = (m["max_risk_pct"] if m and m["max_risk_pct"] else None) or _f(rules.get("max_risk_pct"))
             needs = [] if a["id"] == mid else needs_for(con, specs, _f(((st or {}).get("account") or {}).get("balance")), cap)
-            accts.append({"id": a["id"], "label": a["label"], "is_master": a["id"] == mid, "enabled": bool(m and m["enabled"]), "needs": needs,
+            conn[a["id"]] = ea._connected(a, now)
+            accts.append({"id": a["id"], "label": a["label"], "is_master": a["id"] == mid,
+                          "connected": conn[a["id"]], "last_seen_ago": int(now - a["last_seen"]) if a.get("last_seen") else None, "enabled": bool(m and m["enabled"]), "needs": needs,
                           "how": m["how"] if m else None, "mode": m["mode"] if m else "fixed", "fixed_lots": m["fixed_lots"] if m else None,
                           "risk_pct": m["risk_pct"] if m else 1.0, "max_risk_pct": (m["max_risk_pct"] if m and m["max_risk_pct"] else None),
                           "own_limit_pct": rules["max_risk_pct"], "limit_pct": cap,
                           "offer": (lambda o: {"id": o["id"], "pct": o["offered_pct"], "from_pct": o["from_pct"], "message": o["message"]} if o else None)(_pending_offer(con, a["id"]) if m else None)})
         jobs = [_job_out(dict(r)) for r in con.execute("SELECT * FROM copy_jobs WHERE user_id=? ORDER BY id DESC LIMIT 20", (u["id"],)).fetchall()]
+    for j in jobs:                                   # display only: why a copy is still "waiting" (nothing is changed in the database)
+        if j["status"] == "waiting":
+            j["wait"] = "late" if now - j["created_at"] > JOB_TTL else ("offline" if not conn.get(j["account_id"]) else "ok")
     return JSONResponse({"subscribed": bool(ends), "ends_at": ends or None, "now": now, "accounts": accts, "recent": jobs,
                          "plan": copy_plan.view(u)})
 

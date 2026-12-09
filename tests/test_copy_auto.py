@@ -179,6 +179,26 @@ class NotCopiedAndNeeds(T.World, unittest.TestCase):
         with closing(admin_alerts.db()) as con:
             self.assertEqual(con.execute("SELECT COUNT(*) AS c FROM admin_alerts WHERE kind='copy_none'").fetchone()["c"], 0)
 
+    def test_a_waiting_copy_says_why_it_is_still_waiting(self):
+        now = int(time.time())
+        for ago, name in ((30, "fresh"), (600, "old")):
+            q("INSERT INTO copy_flags(master_account_id,master_ticket,symbol,dir,open_price,sl,tp,status,created_at,source) VALUES(?,?,?,?,?,?,?,'open',?,?)",
+              self.m, 8000 + ago, "EURUSDm", "BUY", 1.1, 1.099, 1.103, now - ago, "auto")
+            fid = q("SELECT id FROM copy_flags ORDER BY id DESC")[0]["id"]
+            q("INSERT INTO copy_jobs(flag_id,account_id,user_id,status,symbol,dir,created_at,updated_at) VALUES(?,?,?,'waiting',?,?,?,?)",
+              fid, self.f1["a"], self.f1["u"], "EURUSDm", "BUY", now - ago, now - ago)
+        q("UPDATE ea_accounts SET last_seen=? WHERE id=?", now - 3000, self.f1["a"])
+        r = cl(self.f1["u"]).get("/api/copy/me").json()
+        self.assertFalse(r["accounts"][0]["connected"])
+        self.assertGreaterEqual(r["accounts"][0]["last_seen_ago"], 3000)
+        waits = {j["created_at"] - now: j["wait"] for j in r["recent"] if j["status"] == "waiting" and j["account_id"] == self.f1["a"]}
+        self.assertEqual(sorted(waits.values()), ["late", "offline"])
+        q("UPDATE ea_accounts SET last_seen=? WHERE id=?", int(time.time()), self.f1["a"])
+        r = cl(self.f1["u"]).get("/api/copy/me").json()
+        self.assertTrue(r["accounts"][0]["connected"])
+        self.assertEqual(sorted(j["wait"] for j in r["recent"] if j["status"] == "waiting" and j["account_id"] == self.f1["a"]), ["late", "ok"])
+        self.assertEqual(q("SELECT COUNT(*) c FROM copy_jobs WHERE status='waiting' AND account_id=?", self.f1["a"])[0]["c"], 2)   # nothing was changed
+
     def test_what_a_small_account_needs_is_shown_to_the_member(self):
         spec = {"symbol": "Volatility 50 Index", "vol_min": 4.0, "vol_step": 0.01, "vol_max": 3700, "tick_size": 0.0001, "tick_value": 0.0001, "contract_size": 1.0, "unit": 1.0}
         q("INSERT INTO copy_flags(master_account_id,master_ticket,symbol,dir,open_price,sl,tp,status,created_at,source) VALUES(?,?,?,?,?,?,?,'closed',?,?)",
