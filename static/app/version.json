@@ -1,25 +1,25 @@
 {
-  "versionCode": 1836,
-  "versionName": "0.29.3.1836",
-  "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1836/TradeLens-Connect-Latest.apk",
-  "sha256": "ab40a6f7ab30bb42dbdd0c59f83fb064aad34f7d4a639d0a25e23b4137bb3f75",
-  "size": 55172627,
-  "changelog": "Updates now match your Android version: Android 10-12 devices get the Qrs build instead of the Android 13+ one.",
+  "versionCode": 1837,
+  "versionName": "0.29.3.1837",
+  "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1837/TradeLens-Connect-Latest.apk",
+  "sha256": "694ab1b04b7f345c4fdcccc54e8fa7f610b1d2d5842747dc81907b1f75f45235",
+  "size": 55172639,
+  "changelog": "The TradeLens rows show the title above the subtitle again.",
   "critical": false,
   "variants": [
     {
       "flavor": "Latest",
       "minSdk": 33,
-      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1836/TradeLens-Connect-Latest.apk",
-      "sha256": "ab40a6f7ab30bb42dbdd0c59f83fb064aad34f7d4a639d0a25e23b4137bb3f75",
-      "size": 55172627
+      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1837/TradeLens-Connect-Latest.apk",
+      "sha256": "694ab1b04b7f345c4fdcccc54e8fa7f610b1d2d5842747dc81907b1f75f45235",
+      "size": 55172639
     },
     {
       "flavor": "Qrs",
       "minSdk": 29,
-      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1836/TradeLens-Connect-QRS.apk",
-      "sha256": "5d8d3084f37bd657bc7a12082ce58f96085559aedd70d2cbd949d2215804dda2",
-      "size": 56755481
+      "url": "https://github.com/Driverline/tradelens-connect-android/releases/download/v0.29.3.1837/TradeLens-Connect-QRS.apk",
+      "sha256": "a1ae2b0a476a12ddc2db28aac3d6f0c1255516a989ff96ed1c31e914d1e8d55c",
+      "size": 56755489
     }
   ]
 }
