@@ -34,7 +34,11 @@ CFG = {"exec_max_dev_r": 0.5, "min_publish_t": -1.0, "fallback_rr": 1.5, "limit_
        "paused_instruments": ["step"],
        # Edge filter (see edge_allowed): publish only the setups whose live results show an edge. Set to false in
        # DRIVERLINE_FEED_CONFIG to go back to publishing every setup that passes the pooled backtest.
-       "edge_filter": True}
+       "edge_filter": True,
+       # Setups the edge filter would block but whose live results are not negative (family:style:setup). Eased on 11 Dec 2026:
+       # Jump scalp range breakout (+0.04R over 5,676 signals, positive in both halves), Jump and Boom swing squeeze breakout.
+       # Add "vol:scalp:range_breakout" to also publish the Volatility scalp setup (about break-even, +0.003R); remove an entry to block it again.
+       "edge_extra_allow": ["jump:scalp:range_breakout", "jump:swing:squeeze_breakout", "boom:swing:squeeze_breakout"]}
 try:
     radar._merge(CFG, json.loads(__import__("os").environ.get("DRIVERLINE_FEED_CONFIG", "{}")))
 except ValueError:
@@ -168,10 +172,27 @@ def edge_allowed(key: str, style: str, setup: str, d: int) -> bool:
             return d < 0
         if key.startswith("crash"):
             return d > 0
-        return False
+        return _eased(key, style, setup)
     if (style, setup) == ("swing", "squeeze_breakout"):
-        return False
+        return _eased(key, style, setup)
     return True
+
+
+def family(key: str) -> str:
+    return next((f for f in ("boom", "crash", "jump", "step") if key.startswith(f)), "vol")
+
+
+def _eased(key: str, style: str, setup: str) -> bool:
+    return f"{family(key)}:{style}:{setup}" in (CFG.get("edge_extra_allow") or [])
+
+
+def eased_note(key: str, style: str, setup: str) -> str:
+    """Setups published only because the filter was eased: their live results are close to break-even, so the note asks for smaller size."""
+    if not CFG["edge_filter"] or market(key) != "synthetic" or (style, setup) not in (("scalp", "range_breakout"), ("swing", "squeeze_breakout")):
+        return ""
+    if (style, setup) == ("scalp", "range_breakout") and family(key) in ("boom", "crash"):
+        return ""                                    # these carry the drift note instead
+    return "Close to break-even in live results so far; use a smaller size than usual" if _eased(key, style, setup) else ""
 
 
 def drift_note(key: str, style: str, setup: str) -> str:
@@ -321,6 +342,8 @@ async def scan_signals(data: dict = None) -> list:
                     risk, notes = risk_rating(setup, key, style, dirn, ctx[i], atr / mean_atr if mean_atr else None)
                     if drift_note(key, style, setup):
                         notes = notes + [drift_note(key, style, setup)]
+                    if eased_note(key, style, setup):
+                        notes = notes + [eased_note(key, style, setup)]
                     sid = con.insert(
                         "INSERT INTO signals(created_at,bar_epoch,instrument,style,setup,direction,entry,stop,target,rr,atr,"
                         "risk,risk_notes,bt_n,bt_hit,bt_be,bt_avg_r,bt_t,expires_at) "

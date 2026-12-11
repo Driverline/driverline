@@ -56,15 +56,38 @@ class Edge(unittest.TestCase):
         self.assertFalse(a("boom1000", "scalp", "range_breakout", 1))
         self.assertTrue(a("crash500", "scalp", "range_breakout", 1))
         self.assertFalse(a("crash500", "scalp", "range_breakout", -1))
-        for k in ("v50", "v10_1s", "jump25", "step"):
+        for k in ("v50", "v10_1s", "step"):
             for d in (1, -1):
                 self.assertFalse(a(k, "scalp", "range_breakout", d), k)
+        for k in ("jump10", "jump25", "jump100"):                          # eased: Jump scalp breakout (+0.04R live, positive in both halves)
+            for d in (1, -1):
+                self.assertTrue(a(k, "scalp", "range_breakout", d), k)
         self.assertFalse(a("v50", "swing", "squeeze_breakout", 1))
-        self.assertFalse(a("boom300", "swing", "squeeze_breakout", -1))
+        self.assertTrue(a("boom300", "swing", "squeeze_breakout", -1))     # eased: Boom swing squeeze is not negative in live results
+        self.assertTrue(a("jump25", "swing", "squeeze_breakout", 1))
+        self.assertFalse(a("crash300", "swing", "squeeze_breakout", 1))     # Crash and Volatility swing squeeze stay blocked (negative)
         self.assertTrue(a("v50", "day", "range_reversal", 1))         # untouched setups stay as they were
         self.assertTrue(a("boom300", "day", "range_breakout", 1))
         self.assertTrue(a("xauusd", "scalp", "range_breakout", 1))    # forex and gold are not judged here
         self.assertTrue(a("eurusd", "swing", "squeeze_breakout", -1))
+
+    def test_the_eased_list_can_be_changed_from_the_config(self):
+        saved = list(F.CFG["edge_extra_allow"])
+        try:
+            F.CFG["edge_extra_allow"] = saved + ["vol:scalp:range_breakout"]
+            self.assertTrue(F.edge_allowed("v50", "scalp", "range_breakout", 1))
+            self.assertIn("break-even", F.eased_note("v50", "scalp", "range_breakout"))
+            F.CFG["edge_extra_allow"] = []
+            self.assertFalse(F.edge_allowed("jump25", "scalp", "range_breakout", 1))
+            self.assertFalse(F.edge_allowed("boom300", "swing", "squeeze_breakout", -1))
+            self.assertEqual(F.eased_note("jump25", "scalp", "range_breakout"), "")
+        finally:
+            F.CFG["edge_extra_allow"] = saved
+
+    def test_families(self):
+        self.assertEqual([F.family(k) for k in ("boom1000", "crash300", "jump25", "step", "v10_1s", "v50", "v100")],
+                         ["boom", "crash", "jump", "step", "vol", "vol", "vol"])
+        self.assertEqual(F.eased_note("boom1000", "scalp", "range_breakout"), "")      # the drift note covers it
 
     def test_switch_turns_the_filter_off(self):
         F.CFG["edge_filter"] = False
@@ -107,7 +130,8 @@ class Scan(unittest.TestCase):
         self.assertIn(("crash1000", "scalp", "range_breakout"), got)
         self.assertNotIn(("boom1000", "scalp", "range_breakout"), got)
         self.assertNotIn(("v50", "scalp", "range_breakout"), got)
-        self.assertNotIn(("jump25", "scalp", "range_breakout"), got)
+        self.assertIn(("jump25", "scalp", "range_breakout"), got)         # eased
+        self.assertIn("break-even", got[("jump25", "scalp", "range_breakout")]["risk_notes"])
         self.assertNotIn(("v50", "swing", "squeeze_breakout"), got)
         self.assertIn(("v50", "day", "range_reversal"), got)          # other setups still publish
         self.assertIn("drift", got[("crash1000", "scalp", "range_breakout")]["risk_notes"])
