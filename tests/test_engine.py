@@ -529,6 +529,35 @@ def test_pivot_anticipation_study_job_runs_on_stored_m5():
         con.commit()
 
 
+def test_sqe_lite_records_ticks_resumes_and_respects_its_cap():
+    from app.engine import sqe_lite as SQ
+    with __import__("contextlib").closing(SQ.db()) as con:
+        con.execute("DELETE FROM sqe_tick_chunks")
+        con.execute("DELETE FROM sqe_collect_log")
+        con.commit()
+    _patch({"stpRNG": "Step Index"})
+    _run(jobs.sqe_job(["stpRNG", "NOT_LISTED"]))
+    c = SQ.coverage("stpRNG")
+    assert 86000 <= c["ticks"] <= 86500 and c["missing_hours"] == 0 and c["last_collect"]["status"] == "ok"
+    assert SQ.coverage("NOT_LISTED")["ticks"] == 0
+    first_last = SQ.latest_epoch("stpRNG")
+    time.sleep(1.1)
+    _run(jobs.sqe_job(["stpRNG"]))                                   # resumes after the last stored tick instead of downloading it all again
+    c2 = SQ.coverage("stpRNG")
+    assert c2["last_collect"]["requested_from"] == first_last + 1 and c2["ticks"] >= c["ticks"]
+    assert c2["last_collect"]["ticks"] < 100
+    summ = SQ.summary()
+    assert summ["enabled"] is False and summ["stored_mb"] > 0 and any(x["symbol"] == "stpRNG" for x in summ["symbols"])
+    json.dumps(summ)
+    os.environ["DRIVERLINE_SQE_MAX_MB"] = "0.001"
+    try:
+        n = SQ.coverage("stpRNG")["ticks"]
+        _run(jobs.sqe_job(["stpRNG"]))
+        assert SQ.coverage("stpRNG")["ticks"] == n                  # over the cap: nothing more is recorded
+    finally:
+        os.environ.pop("DRIVERLINE_SQE_MAX_MB", None)
+
+
 def _validate_with(sym, tf):
     _run(jobs.validate_job(sym, tf))
 

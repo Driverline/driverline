@@ -15,7 +15,7 @@ from .. import auth, deriv
 from ..config import DERIV_WS_URL
 from . import features as FT
 from . import research as RS
-from . import antic as AN, candidates as CA, diagnostics as DG, meet as ME, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
+from . import antic as AN, sqe_lite as SQ, candidates as CA, diagnostics as DG, meet as ME, mtf as MTF, xover as XO, signals_service as SS, store, structure as ST, validate as VAL
 
 TF = 300      # the stored timeframe: M5
 # Symbols we expect to exist. The codes are NOT confirmed: the probe checks them against Deriv's live symbol list, and
@@ -516,6 +516,48 @@ def condense_xover(res: dict) -> dict:
     return {"verdict": res.get("verdict"), "rows": rows, "missing": res.get("missing"), "bounds": {k: v["bounds"] for k, v in res.get("configs", {}).items()}}
 
 
+async def _sqe_collect(symbols: list) -> list:
+    """Record Deriv's recent ticks for each symbol (SQE-Lite). Resumes from the last stored tick; a long silence is logged as a gap."""
+    out = []
+    if await asyncio.to_thread(SQ.total_bytes) >= SQ.max_bytes():
+        return [{"status": "capped", "note": f"stored ticks reached the {SQ.max_bytes() / 1e6:.0f} MB cap; nothing recorded"}]
+    async with websockets.connect(DERIV_WS_URL, open_timeout=15, ping_interval=20) as ws:
+        active = await _active(ws)
+        for sym in symbols:
+            if sym not in active:
+                out.append({"symbol": sym, "status": "not_listed"})
+                continue
+            start, end, gap = await asyncio.to_thread(SQ.plan_window, sym, int(time.time()))
+            lid = await asyncio.to_thread(SQ.log_start, sym, start, end)
+            try:
+                times, prices, info = await fetch_ticks(ws, sym, start, end)
+                new = (await asyncio.to_thread(SQ.store_ticks, sym, times, prices))["new"] if times else 0
+                status = "partial" if str(info["stopped"]).startswith("error") else "ok"
+                await asyncio.to_thread(SQ.log_finish, lid, status, len(times), new, gap, info["stopped"])
+                out.append({"symbol": sym, "status": status, "ticks": len(times), "new": new, "gap_seconds": gap})
+            except Exception as e:
+                await asyncio.to_thread(SQ.log_finish, lid, "failed", None, None, gap, f"{type(e).__name__}: {str(e)[:100]}")
+                out.append({"symbol": sym, "status": "failed", "note": f"{type(e).__name__}"})
+            await asyncio.sleep(0.3)
+    return out
+
+
+async def sqe_job(symbols: list):
+    _state["detail"] = "recording ticks (SQE-Lite)"
+    await _sqe_collect(symbols)
+
+
+async def sqe_loop():
+    """Background recorder, started only when DRIVERLINE_SQE_LITE=1. Never raises; a failed round is retried at the next interval."""
+    await asyncio.sleep(90)
+    while True:
+        try:
+            await _sqe_collect(SQ.symbols())
+        except Exception as e:
+            print(f"[sqe] collection failed: {type(e).__name__}: {str(e)[:100]}", flush=True)
+        await asyncio.sleep(SQ.interval())
+
+
 def _antic_sync():
     data, shas = {}, {}
     for sym in AN.SYMBOLS:
@@ -846,6 +888,19 @@ async def api_xover(request):
     return JSONResponse({"started": _start(xover_job(), "xover", "EMA crossover study")})
 
 
+async def api_sqe(request):
+    auth.require_admin(request)
+    try:
+        d = await request.json()
+    except Exception:
+        d = {}
+    syms = d.get("symbols") if isinstance(d, dict) else None
+    syms = [str(x).strip() for x in syms] if isinstance(syms, list) and syms else SQ.symbols()
+    if not 1 <= len(syms) <= SQ.MAX_SYMBOLS or not all(SYMBOL_RE.match(x) for x in syms):
+        raise HTTPException(422, f"Enter 1 to {SQ.MAX_SYMBOLS} Deriv symbol codes, for example R_50")
+    return JSONResponse({"started": _start(sqe_job(syms), "sqe", "SQE-Lite tick recorder: " + ", ".join(syms))})
+
+
 async def api_antic(request):
     auth.require_admin(request)
     return JSONResponse({"started": _start(antic_job(), "antic", "Pivot anticipation study")})
@@ -1040,6 +1095,7 @@ async def api_status(request):
                                   if merun else None),
                          "antic": ({"id": anrun["id"], "finished_at": anrun["finished_at"], **condense_antic(json.loads(anrun["result"]))}
                                    if anrun else None),
+                         "sqe": await asyncio.to_thread(SQ.summary),
                          "shadow": await asyncio.to_thread(SS.summary)})
 
 
@@ -1052,6 +1108,7 @@ routes = [
     Route("/api/admin/engine/xover", api_xover, methods=["POST"]),
     Route("/api/admin/engine/meet", api_meet, methods=["POST"]),
     Route("/api/admin/engine/antic", api_antic, methods=["POST"]),
+    Route("/api/admin/engine/sqe", api_sqe, methods=["POST"]),
     Route("/api/admin/engine/validate", api_validate, methods=["POST"]),
     Route("/api/admin/engine/baselines", api_baselines, methods=["POST"]),
     Route("/api/admin/engine/structure", api_structure, methods=["POST"]),

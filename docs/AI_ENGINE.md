@@ -135,3 +135,6 @@ See docs/MEET_STUDY.md. Job `meet`, route `/api/admin/engine/meet`, status field
 
 ## Pivot anticipation study
 See docs/ANTIC_STUDY.md. Job `antic`, route `/api/admin/engine/antic`, status field `antic`.
+
+## SQE-Lite
+See docs/SQE_LITE.md. Job `sqe`, route `/api/admin/engine/sqe`, status field `sqe`, flag `DRIVERLINE_SQE_LITE`.

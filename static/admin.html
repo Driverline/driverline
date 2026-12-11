@@ -323,6 +323,17 @@ async function loadEngine(box){
         if(x.stage2)box.append(el('div','mut','   stage 2 chosen on development: '+x.stage2.chosen+' \u00b7 development '+x.stage2.chosen_dev+' \u00b7 validation '+x.stage2.chosen_val+' \u00b7 without stops, validation '+x.stage2.base_val));
       });
     }
+    box.append(el('h2','','SQE-Lite tick recorder (no VPS needed)'));
+    box.append(el('div','mut','Keeps Deriv\u2019s own ticks, packed and checked, so that later studies can use them. Research only: it never trades and members never see it. It runs by itself only when DRIVERLINE_SQE_LITE=1 is set on Render; the button below works either way.'));
+    if(r.sqe){const q=r.sqe;
+      box.append(el('div','mut','Automatic recording: '+(q.enabled?'ON':'OFF')+' \u00b7 every '+Math.round(q.interval_seconds/60)+' min for '+q.configured_symbols.join(', ')+' \u00b7 stored '+q.stored_mb+' MB of the '+q.cap_mb+' MB cap'));
+      (q.symbols||[]).forEach(x=>{
+        if(!x.ticks){box.append(el('div','mut',x.symbol+': nothing recorded yet'));return}
+        const ck=x.check&&x.check.compared?(' \u00b7 matches Deriv one-minute candles: closes '+(x.check.close_match*100).toFixed(1)+'%, highs '+(x.check.high_match*100).toFixed(1)+'%, lows '+(x.check.low_match*100).toFixed(1)+'% ('+x.check.compared+' minutes)'):'';
+        box.append(el('div',x.missing_hours||x.hours_with_big_gaps?'warn':'win',x.symbol+': '+x.ticks+' ticks over '+x.hours_spanned+' hours \u00b7 '+x.missing_hours+' missing hours \u00b7 '+x.hours_with_big_gaps+' hours with a hole over 2 minutes \u00b7 last tick '+dt(x.last)+ck));
+        if(x.last_collect)box.append(el('div','mut','   last round: '+x.last_collect.status+(x.last_collect.new_ticks!=null?' \u00b7 '+x.last_collect.new_ticks+' new ticks':'')+(x.last_collect.gap_seconds?' \u00b7 unrecoverable gap '+Math.round(x.last_collect.gap_seconds/3600)+' h':'')))});
+    }
+    box.append(run('Record ticks now (Volatility 50)','/sqe',{symbols:['R_50']},'Record the latest Deriv ticks for R_50 now? It adds a few KB to the database and takes under a minute.'));
     box.append(el('h2','','Pivot anticipation study (can an oscillator reading anticipate a ZigZag 150 / 8/5/3 meeting pivot?)'));
     box.append(el('div','mut','Tests RSI, Stochastic, MACD, CCI, momentum, distance from EMA 21 and the run since the last ZigZag 150 vertex. A reading only counts if it predicts a meeting pivot better than simply being at a new 150-bar extreme. Then trades from the trigger with a stop and a take-profit grid chosen on development data only. Development and validation data only. Needs the M5 downloads.'));
     box.append(run('Run the pivot anticipation study','/antic',{},'Run the pre-registered pivot anticipation study on the stored M5 candles? It uses development and validation data only and can take a few minutes.'));
