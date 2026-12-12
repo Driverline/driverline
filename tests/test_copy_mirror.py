@@ -48,10 +48,38 @@ class Mirror(T.World, unittest.TestCase):
         self.assertIn("limit", why)
         self.assertIsNone(CT.size(T.SPEC, 1000, 0.0010, "mirror", None, None, 5.0, None)[0])
 
+    def test_a_small_master_risking_a_big_share_no_longer_blocks_a_bigger_member_who_can_afford_the_same_lots(self):
+        v50 = {"symbol": "Volatility 50 Index", "unit": 1.0, "vol_min": 4.0, "vol_step": 0.01, "vol_max": 3700.0, "tick_size": 0.0001, "tick_value": 0.0001}
+        # master $10 risks $4 (40%) with 4 lots; member $100 with a 10% limit: matching 40% would be refused, the same 4 lots risk 4%
+        lots, pct, why, note = CT.size_ex(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 4.0)
+        self.assertEqual(lots, 4.0, why)
+        self.assertAlmostEqual(pct, 4.0, 2)
+        self.assertIn("team's own lot size", note)
+        self.assertEqual(CT.size(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 4.0)[0], 4.0)
+        # the same lots would risk more than the member's limit: still skipped
+        lots, pct, why, note = CT.size_ex(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 40.0)
+        self.assertIsNone(lots)
+        self.assertEqual(note, "")
+        self.assertIn("10%", why)
+        # no recorded master lots (older flags): behaves exactly as before
+        self.assertIsNone(CT.size(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0)[0])
+        # a trade that already fits the limit by percentage is sized by percentage, no fallback note
+        lots, pct, why, note = CT.size_ex(v50, 100.0, 1.0, "mirror", None, None, 10.0, 4.0, 4.0)
+        self.assertEqual((lots, note), (4.0, ""))
+        # fixed and risk modes never use it
+        self.assertIsNone(CT.size(v50, 100.0, 1.0, "risk", None, 1.0, 1.0, 40.0, 4.0)[0])
+        # the switch: off restores the old behaviour
+        CT.LOT_FALLBACK = False
+        try:
+            self.assertIsNone(CT.size(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 4.0)[0])
+        finally:
+            CT.LOT_FALLBACK = True
+
     def test_the_flag_records_the_masters_risk_and_followers_are_sized_from_it(self):
         big = self.member("big", 10000.0, cap=5)
         mid = self.member("mid", 1000.0, cap=5)
-        capped = self.member("capped", 10000.0)                                        # default 1% limit: must not take a 4% trade
+        capped = self.member("capped", 10000.0, cap=0.3)                               # 0.3% limit: neither 4% nor the team's own 0.4 lot (0.4%) fits
+        lotfb = self.member("lotfb", 10000.0)                                          # default 1% limit: 4% is refused, but the team's own 0.4 lot risks 0.4%
         fid = self.flag(901).json()["id"]
         f = q("SELECT master_lots, master_risk_pct FROM copy_flags WHERE id=?", fid)[0]
         self.assertAlmostEqual(f["master_lots"], 0.4, 6)
@@ -59,6 +87,8 @@ class Mirror(T.World, unittest.TestCase):
         self.assertEqual(float(eapoll(big["k"]).json()["lots"]), 4.0)
         self.assertEqual(float(eapoll(mid["k"]).json()["lots"]), 0.4)
         self.assertEqual(eapoll(capped["k"]).json()["cmd"], "")
+        self.assertEqual(float(eapoll(lotfb["k"]).json()["lots"]), 0.4)
+        self.assertIn("team's own lot size", self.job(fid, lotfb)["note"])
         j = self.job(fid, capped)
         self.assertEqual(j["status"], "skipped")
         self.assertEqual(q("SELECT COUNT(*) AS c FROM ea_commands WHERE account_id=? AND kind='open'", capped["a"])[0]["c"], 0)
