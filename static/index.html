@@ -108,7 +108,7 @@ function build(){
   const ac=document.createElement('a');ac.href='/academy.html';ac.className='tile';          // not a tab: the WorldStreet Mastery Academy training-partner page
   const aim=document.createElement('img');aim.src='/academy-icon.png';aim.alt='';aim.className='ticon';
   const an=document.createElement('b');an.textContent='WorldStreet Mastery Academy';const as=document.createElement('small');as.textContent='Training Partner';
-  ac.append(aim,an,as);g.append(ac);
+  ac.append(aim,an,as);const al=g.querySelector('a.tile[href="/alerts.html"]');if(al)al.after(ac);else g.append(ac);   // sits right after the Alerts tile
   const gl=document.createElement('a');gl.href='/guide.html';gl.textContent='Guide';g.append(tile(gl));        // not a tab: it opens the guided tour
   const cn=document.createElement('a');cn.href='/connect.html';cn.textContent='Android app';g.append(tile(cn));  // not a tab: the TradeLens Connect download page
   document.getElementById('adminh').hidden=ag.hidden=!ag.children.length;
