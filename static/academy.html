@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WorldStreet Mastery Academy</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/splash.js?v=1"></script>
+<script src="/track.js"></script>
+<script src="/auth.js"></script>
+<style>
+h1{font-size:22px;margin:6px 0 2px}
+#wma{margin-top:14px;border-color:rgba(232,184,74,.5)}
+#wma .eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--gold2);margin-bottom:2px}
+#wma .wmab{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 6px}
+#wma a.wmago,#wma a.wmasec{display:inline-block;text-decoration:none;border-radius:12px;padding:10px 16px;font-weight:600;font-size:14.5px}
+#wma a.wmago{background:var(--grad,linear-gradient(90deg,#00c2ff,#0a84ff));color:#02122c}
+#wma a.wmasec{border:1px solid var(--line);color:var(--tx)}
+#wma .wmaok{margin:6px 0 2px;padding:8px 10px;border:1px solid rgba(26,168,255,.45);border-radius:10px}
+</style>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main>
+<section class="card" id="wma">
+  <div class="eyebrow">Training partner</div>
+  <b style="font-size:17px">WorldStreet Mastery Academy</b>
+  <div class="mut" style="margin:4px 0 0">The Academy trains students on Forex and Synthetic Indices. TradeLens and the Academy are separate businesses working together, so students can start practising on TradeLens while they train.</div>
+  <div class="wmab">
+    <a class="wmago" href="https://academy.worldstreetgold.com/?ref=MUTUMO-SGPB" target="_blank" rel="noopener noreferrer sponsored">Enrol in the Academy</a>
+    <a class="wmasec" href="https://bit.ly/wmacademy" target="_blank" rel="noopener noreferrer sponsored">Open a Deriv account (Academy link)</a>
+  </div>
+  <div class="wmaok" id="wmaok" hidden></div>
+  <div class="mut" id="wmainfo" style="font-size:13px">Academy students: ask the Academy for your TradeLens invite code. It gives you 2 free signals a day, 2 AI analyses a day and notifications. Copy trading and anything that needs MT5 still need their own plan. Already on TradeLens? Ask support to link your account to the Academy.</div>
+  <small class="dis"><b>Commissions:</b> if you enrol in the Academy within 30 days of tapping "Enrol in the Academy", the Academy may pay TradeLens a referral commission. The Deriv link is a partner link: Deriv may pay a commission to the link's owner, not to TradeLens, for clients who sign up through it. The Academy is an independent training provider. Deriv is a separate company and has not approved or endorsed TradeLens. Check that Deriv is available where you live. Education and risk analysis only, not financial advice. Trading carries a high risk of loss.</small>
+</section>
+<small class="dis"><a href="/" style="color:var(--gold)">Back to Home</a></small>
+</main>
+<script>
+// WorldStreet Mastery Academy students see what they get today. Anyone else just sees the tile above.
+async function academyStatus(){
+  const box=document.getElementById('wmaok'),info=document.getElementById('wmainfo');if(!box)return;
+  try{
+    const r=await fetch('/api/academy/me',{credentials:'same-origin'});if(!r.ok)return;
+    const d=await r.json();if(!d.member)return;
+    const f=d.free_signals||{limit:2,used:0};
+    box.textContent='You are an Academy student. Today you have used '+f.used+' of '+f.limit+' free signals. Notifications are on. You get at least '+d.analyses_per_day+' AI analyses a day.';
+    box.hidden=false;if(info)info.hidden=true;
+  }catch(e){}
+}
+academyStatus();
+</script>
+</body>
+</html>
