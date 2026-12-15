@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options
+from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options
 from .engine import jobs as engine_jobs
 from .engine import signals_service as engine_signals
 from .engine import sqe_lite
@@ -145,7 +145,7 @@ async def lifespan(app):
         auth.bootstrap_admin()
     except Exception as e:
         print(f"[startup] admin bootstrap failed: {e}", flush=True)
-    for _name, _db in (("commission retirement guard", commission.db), ("partner tables", partners.db)):   # additive; idempotent
+    for _name, _db in (("commission retirement guard", commission.db), ("partner tables", partners.db), ("academy tables", academy.db)):   # additive; idempotent
         try:
             await asyncio.to_thread(lambda f=_db: f().close())
         except Exception as e:
@@ -216,6 +216,7 @@ routes = [
     *rewards.routes,
     *commission.routes,
     *partners.routes,
+    *academy.routes,
     *prizes.routes,
     Mount("/", app=StaticFiles(directory=str(STATIC_DIR), html=True), name="static"),
 ]

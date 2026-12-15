@@ -43,6 +43,7 @@ function render(d){
   const pk=el('div','card');pk.append(el('h2','','Partner perks and founding members'));const pkb=el('div');pk.append(pkb);root.append(pk);loadPerks(pkb);
   const rc=el('div','card');rc.append(el('h2','','Daily Telegram recap'));const rcb=el('div');rc.append(rcb);root.append(rc);loadRecap(rcb);
   const rw=el('div','card');rw.append(el('h2','','Rewards: referrals and points'));const rwb=el('div');rw.append(rwb);root.append(rw);loadRewards(rwb);
+  const ac=el('div','card');ac.append(el('h2','','WorldStreet Mastery Academy'));const acb=el('div');ac.append(acb);root.append(ac);loadAcademy(acb);
   const ch=el('div','card');ch.append(el('h2','','AI help chat'));const chb=el('div');ch.append(chb);root.append(ch);loadChatAdmin(chb);
 
   const inv=el('div','card');inv.append(el('h2','','Invite codes'));
@@ -239,6 +240,32 @@ async function loadRewards(box){
     catch(e){note.className='err';note.textContent=e.message}};
   box.append(el('div','mut','Manual adjustment:'),em,pt,rs,b,note);
   if(d.recent.length){box.append(el('div','mut','Latest points:'));d.recent.slice(0,10).forEach(x=>box.append(kv(x.email,(x.delta>0?'+':'')+x.delta+' '+(x.note||x.kind))))}
+}
+async function loadAcademy(box){
+  box.textContent='';
+  let d;try{d=await api('/academy')}catch(e){box.append(el('div','err',e.message));return}
+  box.append(el('div','mut','Students get notifications, '+d.limits.free_signals_per_day+' free signals a day and at least '+d.limits.min_analyses_per_day+' AI analyses a day. Copy trading and MT5 still need their own plan. Nothing here depends on a Deriv link.'));
+  box.append(kv('Active students',d.active));
+  const row=el('div','row');const a=el('div'),b=el('div');
+  const n=document.createElement('input');n.type='number';n.value=10;n.min=1;n.max=200;
+  const u=document.createElement('input');u.type='number';u.value=1;u.min=1;u.max=1000;
+  a.append(el('label','','How many codes'),n);b.append(el('label','','Uses per code'),u);row.append(a,b);
+  const lab=document.createElement('input');lab.placeholder='Label, e.g. January class (optional)';
+  const mk=el('button','','Create Academy codes');mk.style.marginTop='10px';
+  const out=document.createElement('textarea');out.readOnly=true;out.rows=4;out.hidden=true;out.onfocus=()=>out.select();
+  mk.onclick=async()=>{try{const r=await api('/academy/codes','POST',{count:Number(n.value),uses:Number(u.value),label:lab.value});out.value=r.codes.join('\n');out.hidden=false;out.select();note('Created '+r.codes.length+' Academy codes. Copy them from the box and send them to the Academy.','win')}catch(e){note(e.message,'err')}};
+  box.append(row,el('label','','Label'),lab,mk,out);
+  const em=document.createElement('input');em.type='email';em.placeholder='Email of a student who already has an account';
+  const ad=el('button','ghost','Add as Academy student');ad.style.marginTop='8px';
+  ad.onclick=()=>{if(em.value.trim())api('/academy/members','POST',{email:em.value.trim()}).then(()=>loadAcademy(box)).catch(e=>note(e.message,'err'))};
+  box.append(el('label','','Add an existing account'),em,ad);
+  d.members.forEach(m=>{const r=el('div','kv');
+    r.append(el('span','',m.email+' · '+(m.active?'active':'ended')+' · free signals today '+m.free_signals_today+'/'+d.limits.free_signals_per_day));
+    const x=el('button','ghost',m.active?'End benefits':'Restore');x.style.width='auto';x.style.padding='6px 12px';
+    x.onclick=()=>{if(m.active&&!confirm('End the Academy benefits for '+m.email+'?'))return;api('/academy/members/'+m.user_id+(m.active?'/end':'/restore'),'POST').then(()=>loadAcademy(box)).catch(e=>note(e.message,'err'))};
+    r.append(x);box.append(r)});
+  if(!d.members.length)box.append(el('div','mut','No Academy students yet.'));
+  if(d.codes.length)box.append(el('div','mut','Codes made: '+d.codes.length+'. Unused: '+d.codes.filter(c=>c.uses_left>0).length+'.'));
 }
 async function loadChatAdmin(box){
   box.textContent='';

@@ -129,10 +129,22 @@ def require_admin(request) -> dict:
     return u
 
 
+def _limit(user: dict) -> int:
+    """Daily analyses: the tier's limit, and never fewer than the Academy minimum for an active WorldStreet Mastery Academy student (academy.py)."""
+    base = LIMITS.get(user["tier"], 0)
+    try:
+        from . import academy
+        if academy.is_member(user["id"]):
+            return max(base, academy.MIN_ANALYSES_PER_DAY)
+    except Exception as e:
+        print(f"[academy] could not read the analyses minimum: {type(e).__name__}", flush=True)
+    return base
+
+
 def quota(user: dict):
     with closing(db()) as con:
         r = con.execute("SELECT n FROM usage WHERE user_id=? AND day=?", (user["id"], _today())).fetchone()
-    return (r["n"] if r else 0), LIMITS.get(user["tier"], 0)
+    return (r["n"] if r else 0), _limit(user)
 
 
 def has_quota(user: dict) -> bool:
@@ -143,7 +155,7 @@ def has_quota(user: dict) -> bool:
 def reserve_quota(user: dict) -> bool:
     """Takes one daily analysis in ONE atomic step, so parallel requests can never go past the limit.
     False if none is left. Give it back with release_quota() if the work then fails."""
-    limit = LIMITS.get(user["tier"], 0)
+    limit = _limit(user)
     with closing(db()) as con:
         con.execute("INSERT INTO usage(user_id,day,n) VALUES(?,?,0) ON CONFLICT(user_id,day) DO NOTHING",
                     (user["id"], _today()))
@@ -238,6 +250,11 @@ async def signup(request):
         partners.on_signup(uid, request)
     except Exception as e:
         print(f"[partners] could not record partner referral: {type(e).__name__}", flush=True)
+    try:                                       # an Academy invite code tags the new account as a WorldStreet Mastery Academy student (academy.py)
+        from . import academy
+        academy.on_signup(uid, code)
+    except Exception as e:
+        print(f"[academy] could not tag the new account: {type(e).__name__}", flush=True)
     return _session(JSONResponse({"ok": True}), uid, ph)
 
 

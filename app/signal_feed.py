@@ -408,8 +408,35 @@ def budget_credits(con, user: dict) -> dict:
     used = con.execute("SELECT COUNT(*) AS c FROM signal_opens WHERE user_id=? AND day=? AND counted=1",
                        (user["id"], _today())).fetchone()["c"]
     bal = credits.balance(user["id"])
-    return {"kind": "credits", "balance": bal, "used": used, "limit": p["limit"], "pending": p.get("pending_limit"),
-            "max": CFG["limit_max"], "paused": bal <= 0 or used >= p["limit"]}
+    free = 0                                         # Academy students: free signal opens left today (academy.py); 0 for everyone else
+    try:
+        from . import academy
+        free = academy.free_signals_left(user["id"])
+    except Exception as e:
+        print(f"[academy] could not read free signals: {type(e).__name__}", flush=True)
+    out = {"kind": "credits", "balance": bal, "used": used, "limit": p["limit"], "pending": p.get("pending_limit"),
+           "max": CFG["limit_max"], "paused": (bal <= 0 and free <= 0) or used >= p["limit"]}
+    if free or _academy_member(user):
+        out["academy_free_left"] = free
+    return out
+
+
+def _academy_member(user: dict) -> bool:
+    try:
+        from . import academy
+        return academy.is_member(user["id"])
+    except Exception:
+        return False
+
+
+def _academy_free(user: dict, sid) -> bool:
+    """True when this signal is one of an Academy student's free opens today, so no paid signal is spent."""
+    try:
+        from . import academy
+        return academy.take_free_signal(user["id"], sid)
+    except Exception as e:
+        print(f"[academy] could not use a free signal: {type(e).__name__}", flush=True)
+        return False
 
 
 def budget(con, user: dict) -> dict:
@@ -488,7 +515,7 @@ async def open_signal(request):
                 if b["kind"] == "analyses":
                     if not auth.reserve_quota(user):
                         raise HTTPException(429, "You have used your daily analyses. Signals open again tomorrow (00:00 UTC).")
-                elif b["kind"] == "credits" and not credits.spend(user["id"], f"signal:{sid}"):
+                elif b["kind"] == "credits" and not _academy_free(user, sid) and not credits.spend(user["id"], f"signal:{sid}"):
                     raise HTTPException(429, "You have no signals left. Buy more in the Billing tab.")
             con.execute("INSERT INTO signal_opens(user_id,signal_id,day,created_at,counted) VALUES(?,?,?,?,?)",
                         (user["id"], sid, _today(), now, 1 if actionable else 0))

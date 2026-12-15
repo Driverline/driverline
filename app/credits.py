@@ -256,6 +256,13 @@ def entitled(user: dict, feature: str) -> bool:
     if feature == "copy":
         from . import copy_plan
         return copy_plan.copy_active(user)
+    if feature == "notify":                     # an active WorldStreet Mastery Academy student has notifications (academy.py); nothing else (not MT5, not copy)
+        try:
+            from . import academy
+            if academy.is_member(user["id"]):
+                return True
+        except Exception as e:
+            print(f"[academy] entitlement check failed: {type(e).__name__}", flush=True)
     if grandfathered(user):
         return True
     if not billing_on():
