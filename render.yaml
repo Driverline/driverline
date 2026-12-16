@@ -1,0 +1,36 @@
+databases:
+  - name: tradelens-simulator-db
+    databaseName: tradelens_simulator
+    user: tradelens_simulator
+    plan: free
+    region: frankfurt
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: tradelens-simulator-test
+    runtime: docker
+    plan: free
+    region: frankfurt
+    rootDir: simulator
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SIM_ENVIRONMENT
+        value: test
+      - key: SIM_DATABASE_URL
+        fromDatabase:
+          name: tradelens-simulator-db
+          property: connectionString
+      - key: SIM_AUTO_CREATE_TABLES
+        value: "0"
+      - key: SIM_AUTO_SEED
+        value: "1"
+      - key: SIM_DEV_AUTH
+        value: "1"
+      - key: SIM_COOKIE_SECURE
+        value: "1"
+      - key: SIM_SSO_ENABLED
+        value: "0"

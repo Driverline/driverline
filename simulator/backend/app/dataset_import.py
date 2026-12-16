@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+import csv
+import math
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import models
+from .market_calendar import get_instrument_calendar
+from .market_data import TIMEFRAME_SECONDS, candles_checksum
+
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+CHECKSUM_RE = re.compile(r"^[0-9a-f]{64}$")
+ALLOWED_SOURCE_TYPES = frozenset({"deriv_history", "broker_export", "imported"})
+TIME_COLUMNS = ("open_time", "timestamp", "time", "date")
+PRICE_COLUMNS = ("open", "high", "low", "close")
+
+
+class DatasetImportError(ValueError):
+    """Raised when an imported dataset fails validation or version checks."""
+
+
+def _parse_time(value: Any, line_no: int) -> datetime:
+    if value is None or not str(value).strip():
+        raise DatasetImportError(f"CSV row {line_no}: missing timestamp.")
+    text = str(value).strip()
+    try:
+        numeric = float(text)
+    except ValueError:
+        numeric = None
+    if numeric is not None:
+        if not math.isfinite(numeric):
+            raise DatasetImportError(f"CSV row {line_no}: invalid timestamp {text!r}.")
+        try:
+            return datetime.fromtimestamp(numeric, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError) as exc:
+            raise DatasetImportError(f"CSV row {line_no}: invalid timestamp {text!r}.") from exc
+    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except ValueError as exc:
+        raise DatasetImportError(f"CSV row {line_no}: invalid timestamp {text!r}.") from exc
+    if parsed.tzinfo is None:
+        raise DatasetImportError(f"CSV row {line_no}: timestamp must include a timezone.")
+    return parsed.astimezone(timezone.utc)
+
+
+def read_csv_rows(path: str | Path) -> list[dict[str, Any]]:
+    """Read OHLC candles from a CSV file. Rows are validated later, before any write."""
+    csv_path = Path(path)
+    try:
+        handle = csv_path.open("r", encoding="utf-8-sig", newline="")
+    except OSError as exc:
+        raise DatasetImportError(f"Cannot read CSV file {csv_path}: {exc}") from exc
+
+    with handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise DatasetImportError("CSV file has no header row.")
+        normalized = {raw: raw.strip().lower() for raw in reader.fieldnames if raw is not None}
+        time_column = next(
+            (raw for raw, name in normalized.items() if name in TIME_COLUMNS),
+            None,
+        )
+        if time_column is None:
+            raise DatasetImportError(
+                "CSV must have a time column named open_time, timestamp, time, or date."
+            )
+        missing = [name for name in PRICE_COLUMNS if name not in normalized.values()]
+        if missing:
+            raise DatasetImportError(f"CSV is missing required columns: {', '.join(missing)}.")
+        price_columns = {
+            name: next(raw for raw, norm in normalized.items() if norm == name)
+            for name in PRICE_COLUMNS
+        }
+
+        rows: list[dict[str, Any]] = []
+        for line_no, raw_row in enumerate(reader, start=2):
+            values = [raw_row.get(column) for column in normalized]
+            if all(value is None or not str(value).strip() for value in values):
+                continue
+            row: dict[str, Any] = {
+                "open_time": _parse_time(raw_row.get(time_column), line_no)
+            }
+            for name, column in price_columns.items():
+                raw_value = raw_row.get(column)
+                if raw_value is None or not str(raw_value).strip():
+                    raise DatasetImportError(f"CSV row {line_no}: missing {name} price.")
+                try:
+                    price = float(str(raw_value).strip())
+                except ValueError as exc:
+                    raise DatasetImportError(
+                        f"CSV row {line_no}: {name} price is not a number."
+                    ) from exc
+                if not math.isfinite(price):
+                    raise DatasetImportError(f"CSV row {line_no}: {name} price is not finite.")
+                row[name] = price
+            rows.append(row)
+    if not rows:
+        raise DatasetImportError("CSV file has no candle rows.")
+    return rows
+
+
+def validate_and_normalize_rows(
+    rows: list[dict[str, Any]],
+    timeframe: str,
+    spec: dict[str, Any],
+    instrument_key: str,
+) -> list[dict[str, Any]]:
+    """Validate candles and return UTC-normalized copies. Raises DatasetImportError."""
+    if timeframe not in TIMEFRAME_SECONDS:
+        raise DatasetImportError(
+            f"Unsupported timeframe {timeframe!r}. Use one of: {', '.join(TIMEFRAME_SECONDS)}."
+        )
+    if not rows:
+        raise DatasetImportError("Dataset has no candles.")
+
+    tf = TIMEFRAME_SECONDS[timeframe]
+    tick = float(spec["tick_size"])
+    calendar = get_instrument_calendar(instrument_key)
+    normalized: list[dict[str, Any]] = []
+    previous: datetime | None = None
+
+    for index, row in enumerate(rows):
+        label = f"Row {index + 1}"
+        if not isinstance(row, dict):
+            raise DatasetImportError(f"{label}: candle must be an object.")
+        open_time = row.get("open_time")
+        if not isinstance(open_time, datetime) or open_time.tzinfo is None:
+            raise DatasetImportError(f"{label}: open_time must be a timezone-aware datetime.")
+        open_time = open_time.astimezone(timezone.utc)
+        stamp = open_time.timestamp()
+        if abs(stamp - round(stamp)) > 1e-6 or int(round(stamp)) % tf != 0:
+            raise DatasetImportError(
+                f"{label}: open_time {open_time.isoformat()} is not aligned to the {timeframe} boundary."
+            )
+
+        prices: dict[str, float] = {}
+        for field in PRICE_COLUMNS:
+            try:
+                value = float(row[field])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise DatasetImportError(f"{label}: {field} price is missing or not a number.") from exc
+            if not math.isfinite(value) or value <= 0:
+                raise DatasetImportError(f"{label}: {field} price must be finite and positive.")
+            if tick > 0 and abs(value / tick - round(value / tick)) > 1e-5:
+                raise DatasetImportError(
+                    f"{label}: {field} price {value:g} is not aligned to tick size {tick:g}."
+                )
+            prices[field] = value
+
+        open_price, high, low, close = (
+            prices["open"],
+            prices["high"],
+            prices["low"],
+            prices["close"],
+        )
+        if high < max(open_price, close) or low > min(open_price, close) or high < low:
+            raise DatasetImportError(
+                f"{label}: invalid OHLC values. High must be >= open/close and low <= open/close."
+            )
+
+        if previous is not None:
+            delta = (open_time - previous).total_seconds()
+            if delta == 0:
+                raise DatasetImportError(f"{label}: duplicate candle time {open_time.isoformat()}.")
+            if delta < 0:
+                raise DatasetImportError(f"{label}: candles are not in chronological order.")
+            if abs(delta - tf) > 1e-6 and not calendar.closes_gap(
+                previous + timedelta(seconds=tf), open_time
+            ):
+                raise DatasetImportError(
+                    f"{label}: gap in candle timeline between {previous.isoformat()} and {open_time.isoformat()} "
+                    "outside a known market closure."
+                )
+        previous = open_time
+        normalized.append(
+            {
+                "open_time": open_time,
+                "open": open_price,
+                "high": high,
+                "low": low,
+                "close": close,
+            }
+        )
+    return normalized
+
+
+def import_rows(
+    db: Session,
+    *,
+    instrument_key: str,
+    timeframe: str,
+    version: str,
+    rows: list[dict[str, Any]],
+    source_type: str = "imported",
+    source_label: str,
+    expected_checksum: str | None = None,
+) -> models.SimDataset:
+    """Validate and insert an immutable dataset version. The caller commits."""
+    instrument = db.scalar(
+        select(models.SimInstrument).where(models.SimInstrument.source_key == instrument_key.strip().lower())
+    )
+    if instrument is None:
+        raise DatasetImportError(f"Instrument {instrument_key!r} is not a loaded pilot instrument.")
+    if not instrument.active or not instrument.tradable:
+        raise DatasetImportError(f"Instrument {instrument_key!r} is not an active, tradable pilot instrument.")
+
+    timeframe = timeframe.strip().upper()
+    version = version.strip()
+    source_type = source_type.strip().lower()
+    source_label = source_label.strip()
+    if not VERSION_RE.fullmatch(version):
+        raise DatasetImportError(
+            "Version must be 1-64 characters and use only letters, digits, dots, dashes, and underscores."
+        )
+    if timeframe not in TIMEFRAME_SECONDS:
+        raise DatasetImportError(
+            f"Unsupported timeframe {timeframe!r}. Use one of: {', '.join(TIMEFRAME_SECONDS)}."
+        )
+    if source_type not in ALLOWED_SOURCE_TYPES:
+        raise DatasetImportError(
+            f"Unsupported source type {source_type!r}. Use one of: {', '.join(sorted(ALLOWED_SOURCE_TYPES))}."
+        )
+    if not source_label:
+        raise DatasetImportError("A source label is required.")
+    if len(source_label) > 255:
+        raise DatasetImportError("Source label must be at most 255 characters.")
+
+    normalized = validate_and_normalize_rows(
+        rows, timeframe, instrument.spec, instrument_key=instrument.source_key
+    )
+    checksum = candles_checksum(normalized)
+    if expected_checksum is not None:
+        expected = expected_checksum.strip().lower()
+        if not CHECKSUM_RE.fullmatch(expected):
+            raise DatasetImportError("Expected checksum must be a 64-character SHA-256 hex value.")
+        if expected != checksum:
+            raise DatasetImportError(
+                f"Checksum mismatch. Expected {expected}, computed {checksum}."
+            )
+
+    existing = db.scalar(
+        select(models.SimDataset).where(
+            models.SimDataset.instrument_id == instrument.id,
+            models.SimDataset.timeframe == timeframe,
+            models.SimDataset.version == version,
+        )
+    )
+    if existing is not None:
+        raise DatasetImportError(
+            f"Dataset version {version!r} already exists for {instrument.source_key} {timeframe}. "
+            "Dataset versions are immutable; import a new version instead."
+        )
+
+    tf = TIMEFRAME_SECONDS[timeframe]
+    dataset = models.SimDataset(
+        instrument_id=instrument.id,
+        timeframe=timeframe,
+        version=version,
+        source_type=source_type,
+        source_label=source_label,
+        checksum=checksum,
+        start_time=normalized[0]["open_time"],
+        end_time=normalized[-1]["open_time"] + timedelta(seconds=tf),
+        row_count=len(normalized),
+        validation_state="valid",
+        storage_uri=None,
+    )
+    db.add(dataset)
+    db.flush()
+    db.bulk_insert_mappings(
+        models.SimCandle,
+        [
+            {
+                "dataset_id": dataset.id,
+                "timeframe": timeframe,
+                "open_time": row["open_time"],
+                "open": row["open"],
+                "high": row["high"],
+                "low": row["low"],
+                "close": row["close"],
+            }
+            for row in normalized
+        ],
+    )
+    db.flush()
+    return dataset
+
+
+def import_csv_file(
+    db: Session,
+    path: str | Path,
+    *,
+    instrument_key: str,
+    timeframe: str,
+    version: str,
+    source_type: str = "imported",
+    source_label: str | None = None,
+    expected_checksum: str | None = None,
+) -> models.SimDataset:
+    csv_path = Path(path)
+    rows = read_csv_rows(csv_path)
+    label = (source_label or f"Imported from {csv_path.name}").strip()
+    return import_rows(
+        db,
+        instrument_key=instrument_key,
+        timeframe=timeframe,
+        version=version,
+        rows=rows,
+        source_type=source_type,
+        source_label=label,
+        expected_checksum=expected_checksum,
+    )

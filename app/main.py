@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options
+from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options, simulator_sso
 from .engine import jobs as engine_jobs
 from .engine import signals_service as engine_signals
 from .engine import sqe_lite
@@ -217,6 +217,7 @@ routes = [
     *commission.routes,
     *partners.routes,
     *academy.routes,
+    *simulator_sso.routes,
     *prizes.routes,
     Mount("/", app=StaticFiles(directory=str(STATIC_DIR), html=True), name="static"),
 ]

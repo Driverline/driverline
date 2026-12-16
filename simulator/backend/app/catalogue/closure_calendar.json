@@ -1,0 +1,33 @@
+{
+  "policy": "Simulator validation policy, not broker-confirmed trading hours. Review and update this file before importing data for a date range. A timeline gap is skipped only when the whole gap lies inside one closure window for that instrument. All times are UTC. Weekly closures repeat each week; holiday closures are explicit one-time windows.",
+  "instruments": {
+    "v10": {
+      "weekly_closures": [],
+      "holiday_closures": []
+    },
+    "eurusd": {
+      "weekly_closures": [
+        {
+          "name": "Forex weekend",
+          "weekday": "friday",
+          "start_time": "21:00",
+          "duration_hours": 51
+        }
+      ],
+      "holiday_closures": [
+        {
+          "name": "Christmas Day 2025",
+          "start": "2025-12-25T00:00:00Z",
+          "end": "2025-12-26T00:00:00Z",
+          "note": "Example full-day closure. Not broker-confirmed; review before production use."
+        },
+        {
+          "name": "New Year's Day 2026",
+          "start": "2026-01-01T00:00:00Z",
+          "end": "2026-01-02T00:00:00Z",
+          "note": "Example full-day closure. Not broker-confirmed; review before production use."
+        }
+      ]
+    }
+  }
+}

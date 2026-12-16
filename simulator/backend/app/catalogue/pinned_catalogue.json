@@ -1,0 +1,195 @@
+{
+  "source": {
+    "repository": "Driverline/driverline",
+    "commit": "ec995e7",
+    "file": "app/config.py",
+    "captured_at": "2026-12-16"
+  },
+  "pilot_keys": [
+    "v10",
+    "eurusd"
+  ],
+  "checksum": "b571a78dafbcccc67da166c0a63edbcd0fb9a1d2774e071de56d6d50f9bdbb6d",
+  "instruments": [
+    {
+      "key": "step",
+      "deriv_symbol": "stpRNG",
+      "display_name": "Step Index",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v10",
+      "deriv_symbol": "R_10",
+      "display_name": "Volatility 10",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v25",
+      "deriv_symbol": "R_25",
+      "display_name": "Volatility 25",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v50",
+      "deriv_symbol": "R_50",
+      "display_name": "Volatility 50",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v75",
+      "deriv_symbol": "R_75",
+      "display_name": "Volatility 75",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v100",
+      "deriv_symbol": "R_100",
+      "display_name": "Volatility 100",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v10_1s",
+      "deriv_symbol": "1HZ10V",
+      "display_name": "Volatility 10 (1s)",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v25_1s",
+      "deriv_symbol": "1HZ25V",
+      "display_name": "Volatility 25 (1s)",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v50_1s",
+      "deriv_symbol": "1HZ50V",
+      "display_name": "Volatility 50 (1s)",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v75_1s",
+      "deriv_symbol": "1HZ75V",
+      "display_name": "Volatility 75 (1s)",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "v100_1s",
+      "deriv_symbol": "1HZ100V",
+      "display_name": "Volatility 100 (1s)",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "boom300",
+      "deriv_symbol": "BOOM300N",
+      "display_name": "Boom 300",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "boom500",
+      "deriv_symbol": "BOOM500",
+      "display_name": "Boom 500",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "boom1000",
+      "deriv_symbol": "BOOM1000",
+      "display_name": "Boom 1000",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "crash300",
+      "deriv_symbol": "CRASH300N",
+      "display_name": "Crash 300",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "crash500",
+      "deriv_symbol": "CRASH500",
+      "display_name": "Crash 500",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "crash1000",
+      "deriv_symbol": "CRASH1000",
+      "display_name": "Crash 1000",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "jump10",
+      "deriv_symbol": "JD10",
+      "display_name": "Jump 10",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "jump25",
+      "deriv_symbol": "JD25",
+      "display_name": "Jump 25",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "jump50",
+      "deriv_symbol": "JD50",
+      "display_name": "Jump 50",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "jump75",
+      "deriv_symbol": "JD75",
+      "display_name": "Jump 75",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "jump100",
+      "deriv_symbol": "JD100",
+      "display_name": "Jump 100",
+      "market_class": "synthetic"
+    },
+    {
+      "key": "eurusd",
+      "deriv_symbol": "frxEURUSD",
+      "display_name": "EURUSD",
+      "market_class": "forex"
+    },
+    {
+      "key": "gbpusd",
+      "deriv_symbol": "frxGBPUSD",
+      "display_name": "GBPUSD",
+      "market_class": "forex"
+    },
+    {
+      "key": "usdjpy",
+      "deriv_symbol": "frxUSDJPY",
+      "display_name": "USDJPY",
+      "market_class": "forex"
+    },
+    {
+      "key": "usdchf",
+      "deriv_symbol": "frxUSDCHF",
+      "display_name": "USDCHF",
+      "market_class": "forex"
+    },
+    {
+      "key": "audusd",
+      "deriv_symbol": "frxAUDUSD",
+      "display_name": "AUDUSD",
+      "market_class": "forex"
+    },
+    {
+      "key": "usdcad",
+      "deriv_symbol": "frxUSDCAD",
+      "display_name": "USDCAD",
+      "market_class": "forex"
+    },
+    {
+      "key": "nzdusd",
+      "deriv_symbol": "frxNZDUSD",
+      "display_name": "NZDUSD",
+      "market_class": "forex"
+    },
+    {
+      "key": "xauusd",
+      "deriv_symbol": "frxXAUUSD",
+      "display_name": "XAUUSD",
+      "market_class": "metal"
+    }
+  ]
+}
