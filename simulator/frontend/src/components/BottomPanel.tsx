@@ -162,6 +162,7 @@ export function BottomPanel({ state, closingId, onClosePosition, onCancelOrder }
                       <th>Price</th>
                       <th>Realized P&amp;L</th>
                       <th>Commission</th>
+                      <th>Swap</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -178,6 +179,7 @@ export function BottomPanel({ state, closingId, onClosePosition, onCancelOrder }
                           {d.realized_pnl === 0 ? '—' : money(d.realized_pnl, currency, true)}
                         </td>
                         <td>{money(d.commission, currency)}</td>
+                        <td>{d.swap === 0 ? '—' : money(d.swap, currency, true)}</td>
                       </tr>
                     ))}
                   </tbody>

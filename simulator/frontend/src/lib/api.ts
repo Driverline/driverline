@@ -1,4 +1,13 @@
-import type { AuthConfig, CandleResponse, Instrument, SessionState, User } from '../types';
+import type {
+  AdminDataset,
+  AdminDatasetImport,
+  AuthConfig,
+  CandleResponse,
+  Instrument,
+  SessionState,
+  SessionSummary,
+  User,
+} from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -42,8 +51,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ instrument_key: instrumentKey, starting_balance: startingBalance }),
     }),
+  listSessions: () => request<SessionSummary[]>('/api/sessions'),
   session: (sessionId: string) => request<SessionState>(`/api/sessions/${sessionId}`),
-  candles: (sessionId: string) => request<CandleResponse>(`/api/sessions/${sessionId}/candles?limit=1500`),
+  candles: (sessionId: string, timeframe = 'M1') =>
+    request<CandleResponse>(`/api/sessions/${sessionId}/candles?limit=1500&timeframe=${encodeURIComponent(timeframe)}`),
   clock: (sessionId: string, action: string, rate?: number) =>
     request<{ state: SessionState }>(`/api/sessions/${sessionId}/clock`, {
       method: 'POST',
@@ -73,5 +84,11 @@ export const api = {
     request<{ position: unknown }>(`/api/sessions/${sessionId}/positions/${positionId}/modify`, {
       method: 'POST',
       body: JSON.stringify({ ...payload, stop_loss_provided: true }),
+    }),
+  adminDatasets: () => request<AdminDataset[]>('/api/admin/datasets'),
+  importDataset: (payload: AdminDatasetImport) =>
+    request<{ dataset: AdminDataset }>('/api/admin/datasets/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };

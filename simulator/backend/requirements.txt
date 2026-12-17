@@ -7,3 +7,4 @@ pydantic-settings>=2.3,<3.0
 cryptography>=42
 python-multipart>=0.0.9
 psycopg[binary]>=3.2
+boto3>=1.34,<2.0

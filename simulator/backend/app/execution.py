@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -376,6 +376,66 @@ def close_position(
     _close_at_price(db, session, account, position, volume, price, "close")
     db.flush()
     return position
+
+
+def apply_swap_rollovers(
+    db: Session,
+    session: SimSession,
+    account: SimAccount,
+    from_time: datetime,
+    to_time: datetime,
+) -> float:
+    """Charge or credit daily swap for open positions at each UTC midnight."""
+    from_time = as_utc(from_time)
+    to_time = as_utc(to_time)
+    if to_time <= from_time:
+        return 0.0
+    day_cursor = from_time.replace(hour=0, minute=0, second=0, microsecond=0)
+    boundaries: list[datetime] = []
+    while True:
+        day_cursor = day_cursor + timedelta(days=1)
+        if day_cursor > to_time:
+            break
+        boundaries.append(day_cursor)
+    if not boundaries:
+        return 0.0
+
+    positions = open_positions(db, session.id)
+    if not positions:
+        return 0.0
+    instrument = db.get(SimInstrument, session.instrument_id)
+    q = quote(db, session, instrument)
+    total = 0.0
+    for boundary in boundaries:
+        for position in positions:
+            if position.status != "open":
+                continue
+            spec = instrument.spec
+            key = "swap_long_per_lot_per_day" if position.side == "buy" else "swap_short_per_lot_per_day"
+            rate = float(spec.get(key, 0.0) or 0.0)
+            amount = rate * float(position.volume)
+            if amount == 0.0:
+                continue
+            account.balance = float(account.balance) + amount
+            total += amount
+            db.add(
+                SimDeal(
+                    session_id=session.id,
+                    account_id=account.id,
+                    order_id=position.order_id,
+                    position_id=position.id,
+                    deal_type="swap",
+                    side=position.side,
+                    volume=float(position.volume),
+                    price=q["mid"],
+                    commission=0.0,
+                    swap=amount,
+                    realized_pnl=0.0,
+                    created_at=utcnow(),
+                    sim_time=boundary,
+                )
+            )
+    return total
 
 
 def _hit_sl(position: SimPosition, bar: SimCandle) -> bool:

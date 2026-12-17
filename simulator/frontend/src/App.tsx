@@ -4,6 +4,7 @@ import { ApiError, api } from './lib/api';
 import { money, num, simTime } from './lib/format';
 import { loadedDataSummary, sessionDataSummary } from './lib/datasetSource';
 import { Login } from './components/Login';
+import { AdminPanel } from './components/AdminPanel';
 import { ChartPanel } from './components/ChartPanel';
 import { AccountPanel } from './components/AccountPanel';
 import { OrderTicket } from './components/OrderTicket';
@@ -22,6 +23,8 @@ export default function App() {
   const [activeKey, setActiveKey] = useState('eurusd');
   const [session, setSession] = useState<SessionState | null>(null);
   const [candles, setCandles] = useState<Candle[]>([]);
+  const [chartTimeframe, setChartTimeframe] = useState('M1');
+  const [showAdmin, setShowAdmin] = useState(false);
   const [booting, setBooting] = useState(true);
   const [starting, setStarting] = useState(false);
   const [clockBusy, setClockBusy] = useState(false);
@@ -30,6 +33,7 @@ export default function App() {
 
   const sessionIdRef = useRef<string | null>(null);
   const activeKeyRef = useRef('eurusd');
+  const chartTimeframeRef = useRef('M1');
   const refreshingRef = useRef(false);
   const startingRef = useRef(false);
 
@@ -37,7 +41,7 @@ export default function App() {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
     try {
-      const candleResponse = await api.candles(id);
+      const candleResponse = await api.candles(id, chartTimeframeRef.current);
       const state = await api.session(id);
       if (sessionIdRef.current === id) {
         setCandles(candleResponse.candles);
@@ -70,6 +74,9 @@ export default function App() {
       const state = await api.createSession(chosen.key);
       activeKeyRef.current = chosen.key;
       setActiveKey(chosen.key);
+      const baseTf = state.session.dataset.timeframe;
+      chartTimeframeRef.current = baseTf;
+      setChartTimeframe(baseTf);
       sessionIdRef.current = state.session.id;
       setSession(state);
       setCandles([]);
@@ -90,6 +97,54 @@ export default function App() {
     }
   }
 
+  async function resumeSession(id: string) {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    setError(null);
+    try {
+      const list = instruments.length ? instruments : await api.instruments();
+      setInstruments(list);
+      const state = await api.session(id);
+      activeKeyRef.current = state.session.instrument.key;
+      setActiveKey(state.session.instrument.key);
+      const baseTf = state.session.dataset.timeframe;
+      chartTimeframeRef.current = baseTf;
+      setChartTimeframe(baseTf);
+      sessionIdRef.current = state.session.id;
+      setSession(state);
+      setCandles([]);
+      try {
+        await refreshNow(state.session.id);
+      } catch {
+        // The session is resumed; the polling loop will retry data reads.
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null);
+      } else {
+        setError(errorMessage(err));
+      }
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
+  }
+
+  async function openWorkspace(desiredKey?: string) {
+    try {
+      const sessions = await api.listSessions();
+      if (sessions.length > 0) {
+        await resumeSession(sessions[0].id);
+      } else {
+        await startSession(desiredKey);
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+      await startSession(desiredKey);
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -101,7 +156,7 @@ export default function App() {
           const me = await api.me();
           if (cancelled) return;
           setUser(me);
-          await startSession();
+          await openWorkspace();
         } catch (err) {
           if (!(err instanceof ApiError && err.status === 401)) {
             setError(errorMessage(err));
@@ -128,7 +183,7 @@ export default function App() {
       if (refreshingRef.current) return;
       refreshingRef.current = true;
       try {
-        const candleResponse = await api.candles(liveSessionId);
+        const candleResponse = await api.candles(liveSessionId, chartTimeframeRef.current);
         const state = await api.session(liveSessionId);
         if (!cancelled && sessionIdRef.current === liveSessionId) {
           setCandles(candleResponse.candles);
@@ -157,7 +212,7 @@ export default function App() {
     await api.devLogin(name);
     const me = await api.me();
     setUser(me);
-    await startSession('eurusd');
+    await openWorkspace('eurusd');
   }
 
   async function handleLogout() {
@@ -167,10 +222,40 @@ export default function App() {
       // Clear local state even if the request fails.
     }
     sessionIdRef.current = null;
+    activeKeyRef.current = 'eurusd';
+    chartTimeframeRef.current = 'M1';
+    setChartTimeframe('M1');
+    setShowAdmin(false);
     setSession(null);
     setCandles([]);
     setInstruments([]);
     setUser(null);
+  }
+
+  async function handleTimeframeChange(timeframe: string) {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    chartTimeframeRef.current = timeframe;
+    setChartTimeframe(timeframe);
+    try {
+      await refreshNow(id);
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function handleAdminImported() {
+    const cfg = await api.authConfig();
+    setConfig(cfg);
+    const id = sessionIdRef.current;
+    if (id) {
+      try {
+        await refreshNow(id);
+      } catch {
+        // Keep the workspace usable if a refresh fails.
+      }
+    }
   }
 
   async function handleSwitchInstrument(key: string) {
@@ -332,11 +417,20 @@ export default function App() {
             <b>{user.display_name}</b>
             <small>{user.roles.join(' · ') || 'trader'}</small>
           </div>
+          {user.roles.includes('admin') && (
+            <button className="btn btn-small btn-ghost" onClick={() => setShowAdmin((value) => !value)}>
+              Data admin
+            </button>
+          )}
           <button className="btn btn-small btn-ghost" onClick={handleLogout}>
             Sign out
           </button>
         </div>
       </header>
+
+      {showAdmin && user.roles.includes('admin') && (
+        <AdminPanel instruments={instruments} onClose={() => setShowAdmin(false)} onImported={handleAdminImported} />
+      )}
 
       {error && (
         <div className="global-error">
@@ -447,7 +541,12 @@ export default function App() {
           </aside>
 
           <main className="center-column">
-            <ChartPanel state={session} candles={candles} />
+            <ChartPanel
+              state={session}
+              candles={candles}
+              timeframe={chartTimeframe}
+              onTimeframeChange={handleTimeframeChange}
+            />
             <BottomPanel
               state={session}
               closingId={closingId}
@@ -462,7 +561,12 @@ export default function App() {
             <section className="panel session-summary">
               <div className="panel-heading">
                 <h3>Session</h3>
-                <span className={`status-tag status-${status}`}>{status}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className={`status-tag status-${status}`}>{status}</span>
+                  <button className="btn btn-small btn-ghost" onClick={() => startSession(activeKey)} disabled={starting}>
+                    New
+                  </button>
+                </div>
               </div>
               <div className="summary-row">
                 <span>Clock rate</span>

@@ -79,6 +79,19 @@ def user_roles(db: Session, user_id: str) -> list[str]:
     return list(db.scalars(select(SimUserRole.role).where(SimUserRole.user_id == user_id)))
 
 
+def require_role(role: str):
+    """Return a dependency that requires the signed-in user to hold a role."""
+
+    def dependency(
+        user: SimUser = Depends(current_user), db: Session = Depends(get_db)
+    ) -> SimUser:
+        if role not in user_roles(db, user.id):
+            raise HTTPException(status_code=403, detail=f"This action requires the {role} role.")
+        return user
+
+    return dependency
+
+
 def ensure_user(
     db: Session,
     *,
@@ -112,12 +125,11 @@ def ensure_user(
     return user
 
 
-def dev_login(db: Session, *, display_name: str | None = None, role: str = "trader") -> tuple[SimUser, str]:
+def dev_login(db: Session, *, display_name: str | None = None) -> tuple[SimUser, str]:
     settings = get_settings()
     if not settings.demo_login_enabled:
         raise HTTPException(status_code=404, detail="Development sign-in is disabled.")
-    if role not in {"student", "trader", "instructor", "admin"}:
-        raise HTTPException(status_code=422, detail="Unknown role.")
+    # Demo login always creates a trader. Grant admin only with scripts/grant_role.py.
     user = ensure_user(
         db,
         provider="dev",
@@ -125,9 +137,6 @@ def dev_login(db: Session, *, display_name: str | None = None, role: str = "trad
         display_name=display_name or "Demo trader",
         default_role="trader",
     )
-    existing_role = db.scalar(select(SimUserRole).where(SimUserRole.user_id == user.id, SimUserRole.role == role))
-    if existing_role is None:
-        db.add(SimUserRole(user_id=user.id, role=role))
     _, raw = issue_session(db, user)
     db.commit()
     return user, raw

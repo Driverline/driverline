@@ -3,8 +3,7 @@
 Independent simulator application. It does not share the TradeLens database, secrets, browser session,
 or deployment. Phase 1 has started after approval of the Phase 0 audit and Section 13.4 decisions.
 
-Status: **first Phase 1 vertical slice**. It is runnable and tested, but it is not the full Phase 1 scope.
-See "What is not in this slice yet" below.
+Status: **Phase 1 core application implemented**. See "Remaining Phase 1 and external items" below for what still needs real data, production hosts, or owner review.
 
 ## What is in this slice
 
@@ -32,13 +31,25 @@ See "What is not in this slice yet" below.
   `SIMULATOR_SSO=1`. Ed25519 short-lived assertion, one-time `jti`, allow-listed callback, POST form
   handoff, simulator-owned session. Existing TradeLens login logic and tables are unchanged.
 - **Local demo sign-in behind a flag**: `SIM_DEV_AUTH=1` only. It is off by default.
-- **Dataset import and validation**: command-line importer for the two pilot instruments. It validates
-  OHLC rows, stores immutable dataset versions with a SHA-256 checksum, and refuses partial writes.
-  Imported future bars stay hidden from sessions until their close time is reached.
+- **Dataset import and validation**: command-line importer and admin upload UI/API for the two pilot
+  instruments. It validates OHLC rows, stores immutable dataset versions with a SHA-256 checksum, and
+  refuses partial writes. Imported future bars stay hidden from sessions until their close time is
+  reached. An optional S3-compatible archive stores the canonical CSV when configured.
+- **Higher timeframes and chart tools**: causal M5–D1 aggregation from released base bars (incomplete
+  buckets stay hidden), SMA, EMA, Bollinger Bands, VWAP, RSI and MACD panes, and simple trend-line and
+  horizontal-line drawings saved in the browser per session.
+- **Session resume**: on reload or sign-in, the latest simulator session is restored with its exact
+  server state. A New button starts a fresh session.
+- **Swap rollovers**: open positions are charged or credited daily swap at UTC midnight and the amount
+  is recorded as a swap deal.
+- **Role administration**: `scripts/grant_role.py` grants `admin`, `instructor`, `student`, or `trader`
+  to an existing simulator user. Demo login always creates a trader account and never grants admin.
+- **CI and load smoke check**: `.github/workflows/simulator-ci.yml` runs backend tests and the frontend
+  build. `backend/scripts/load_replay.py` measures replay throughput on a local database.
 - **Fail-closed production settings**: demo login and SSO are off by default. Production refuses
   `SIM_DEV_AUTH=1` and requires a key, HTTPS URLs, and a secure cookie if SSO is enabled.
 - **Tests**:
-  - `backend/tests/`: 41 tests for catalogue, dataset import and versioning, market-closure gaps, future-bar release guards,
+  - `backend/tests/`: 52 tests for catalogue, dataset import and versioning, market-closure gaps, future-bar release guards,
     production settings, replay cursor, clock, execution, risk, API, WebSocket, SSO.
   - `tests/test_simulator_sso.py` (repository root): bridge flag off/on, allow-list, signed-out redirect,
     assertion verification, key-misconfiguration response.
@@ -239,20 +250,41 @@ test is done.
 For production, do not enable demo login. Use `SIM_ENVIRONMENT=production`, `SIM_DEV_AUTH=0`, and the
 SSO or another approved sign-in method. Use separate production resources and secrets.
 
-## What is not in this slice yet
+## Admin dataset upload
 
-Still needed to complete Phase 1:
+Users with the `admin` role see a **Data admin** button in the top bar. The panel lists datasets and
+accepts a CSV upload with instrument, timeframe, immutable version, source type, source label, and an
+optional expected SHA-256 checksum. The same validation and closure-calendar rules as the CLI apply.
+An archive copy is sent to S3-compatible storage when `SIM_OBJECT_STORAGE_BUCKET` is set; otherwise
+the dataset stays in the simulator database only.
 
-- Admin upload UI/API for datasets; import currently runs through the command-line script. Tick
-  replay is not present, and startup still seeds clearly labelled sample datasets when the database
-  has no instruments.
-- Real historical data licensing, actual dataset acquisition, and review of pilot specifications by
-  the owner.
-- Full indicator set, drawing tools, multi-pane layouts, and higher-timeframe aggregation.
-- Complete instrument adapter review, swap schedules, and tick-level execution. Conservative OHLC only.
-- Production deployment manifests, S3-compatible storage wiring, CI, load tests for the clock/replay
-  path, and a security review.
-- The rest of the Phases 2–5 scope (classroom, assignments, grading, scenarios, AI coaching).
+Grant the role after the user has signed in at least once:
+
+```bash
+cd simulator/backend
+.venv/bin/python scripts/grant_role.py --provider tradelens --subject <tradelens-user-id> --role admin
+# or: .venv/bin/python scripts/grant_role.py --email user@example.com --role admin
+```
+
+Demo login never grants the admin role, including on shared test instances. Only `scripts/grant_role.py`
+or a later approved SSO role mapping can grant admin.
+
+## Remaining Phase 1 and external items
+
+These items need external inputs or owner decisions, or are intentionally not claimed yet:
+
+- **Real data and licensing**: actual historical dataset acquisition, licensing review, and owner
+  review of the pilot trading specifications. The generated sample data is clearly labelled.
+- **Tick replay**: not implemented. Execution uses conservative OHLC bars only. No verified tick
+  dataset is bundled, and tick-level stop/take-profit sequencing is not claimed.
+- **SSO end-to-end on staging**: the bridge and tests exist, but a real deployed TradeLens-to-simulator
+  sign-in still needs staging verification with production keys.
+- **Production hardening**: run the load smoke check on production-sized infrastructure, do an
+  independent penetration test, and configure separate production database, secrets, and archive
+  bucket. See `docs/SIMULATOR_SECURITY_REVIEW.md` for the code-level review and rollback path.
+- **Phases 2–5**: classroom, assignments, grading, scenarios, AI coaching, and Academy integration.
+
+See `docs/SIMULATOR_SECURITY_REVIEW.md` for the Phase 1 security review and rollback steps.
 
 No existing TradeLens authentication, subscription, payment, invite-code, token-balance,
 trading-analysis, Supabase, or Render configuration was changed. The only TradeLens code changes are

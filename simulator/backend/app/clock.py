@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models
-from .execution import process_bar, snapshot_account
+from .execution import apply_swap_rollovers, process_bar, snapshot_account
 from .market_data import TIMEFRAME_SECONDS
 from .timeutil import as_utc, utcnow
 
@@ -47,6 +47,9 @@ def advance_session(db: Session, session: models.SimSession, now: datetime | Non
     account = db.scalar(select(models.SimAccount).where(models.SimAccount.session_id == session.id))
     for bar in bars:
         bar_close = as_utc(bar.open_time) + timedelta(seconds=tf)
+        previous_time = as_utc(session.cursor_time)
+        if account is not None:
+            apply_swap_rollovers(db, session, account, previous_time, bar_close)
         session.cursor_time = bar_close
         session.last_bar_time = as_utc(bar.open_time)
         process_bar(db, session, bar)

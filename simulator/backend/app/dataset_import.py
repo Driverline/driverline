@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import math
 import re
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 from . import models
 from .market_calendar import get_instrument_calendar
 from .market_data import TIMEFRAME_SECONDS, candles_checksum
+from .object_storage import ObjectStorageError, archive_dataset
 
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 CHECKSUM_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -54,11 +56,15 @@ def read_csv_rows(path: str | Path) -> list[dict[str, Any]]:
     """Read OHLC candles from a CSV file. Rows are validated later, before any write."""
     csv_path = Path(path)
     try:
-        handle = csv_path.open("r", encoding="utf-8-sig", newline="")
+        text = csv_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise DatasetImportError(f"Cannot read CSV file {csv_path}: {exc}") from exc
+    return parse_csv_text(text)
 
-    with handle:
+
+def parse_csv_text(text: str) -> list[dict[str, Any]]:
+    """Parse OHLC candles from CSV text. Rows are validated later, before any write."""
+    with io.StringIO(text) as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames:
             raise DatasetImportError("CSV file has no header row.")
@@ -191,6 +197,23 @@ def validate_and_normalize_rows(
     return normalized
 
 
+def _canonical_csv(rows: list[dict[str, Any]]) -> bytes:
+    lines = ["open_time,open,high,low,close"]
+    for row in rows:
+        lines.append(
+            ",".join(
+                [
+                    row["open_time"].astimezone(timezone.utc).isoformat(),
+                    repr(row["open"]),
+                    repr(row["high"]),
+                    repr(row["low"]),
+                    repr(row["close"]),
+                ]
+            )
+        )
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 def import_rows(
     db: Session,
     *,
@@ -259,6 +282,11 @@ def import_rows(
         )
 
     tf = TIMEFRAME_SECONDS[timeframe]
+    archive_key = f"datasets/{instrument.source_key}/{timeframe}/{version}.csv"
+    try:
+        storage_uri = archive_dataset(archive_key, _canonical_csv(normalized))
+    except ObjectStorageError as exc:
+        raise DatasetImportError(f"Dataset archive upload failed. Nothing was imported: {exc}") from exc
     dataset = models.SimDataset(
         instrument_id=instrument.id,
         timeframe=timeframe,
@@ -270,7 +298,7 @@ def import_rows(
         end_time=normalized[-1]["open_time"] + timedelta(seconds=tf),
         row_count=len(normalized),
         validation_state="valid",
-        storage_uri=None,
+        storage_uri=storage_uri,
     )
     db.add(dataset)
     db.flush()

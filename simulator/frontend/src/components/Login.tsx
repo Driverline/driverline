@@ -70,11 +70,12 @@ export function Login({ config, onDevLogin }: Props) {
               onChange={(e) => setName(e.target.value)}
               autoComplete="off"
             />
-            <button className="btn btn-primary btn-block" onClick={enter} disabled={busy}>
+            <button className="btn btn-primary btn-block" onClick={() => enter()} disabled={busy}>
               {busy ? 'Opening workspace…' : 'Enter demo workspace'}
             </button>
             <p className="login-note">
-              Local demo sign-in is enabled. Disable <code>SIM_DEV_AUTH</code> in production.
+              Local demo sign-in is enabled. It creates a trader account only. Disable <code>SIM_DEV_AUTH</code> in
+              production and on shared deployments with real data.
             </p>
           </div>
         )}

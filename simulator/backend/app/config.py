@@ -39,6 +39,13 @@ class Settings(BaseSettings):
 
     frontend_dist: str = str(SIMULATOR_DIR / "frontend" / "dist")
 
+    # Optional S3-compatible archive for imported dataset CSV files. Unset means DB-only storage.
+    object_storage_endpoint: str = ""
+    object_storage_bucket: str = ""
+    object_storage_access_key: str = ""
+    object_storage_secret_key: str = ""
+    object_storage_region: str = "us-east-1"
+
     @property
     def is_production(self) -> bool:
         return self.environment.strip().lower() in {"production", "prod"}

@@ -195,5 +195,45 @@ export interface CandleResponse {
   sim_time: string;
   visible_until: string;
   timeframe: string;
+  base_timeframe: string;
   candles: Candle[];
+}
+
+export interface SessionSummary {
+  id: string;
+  name: string;
+  status: 'running' | 'paused' | 'finished';
+  rate: number;
+  sim_time: string;
+  instrument: string;
+  instrument_key: string;
+  equity: number | null;
+  created_at: string;
+}
+
+export interface AdminDataset {
+  id: string;
+  instrument_key: string;
+  display_name: string;
+  timeframe: string;
+  version: string;
+  source_type: string;
+  source_label: string;
+  checksum: string;
+  row_count: number;
+  validation_state: string;
+  start_time: string;
+  end_time: string;
+  created_at: string;
+  is_latest: boolean;
+}
+
+export interface AdminDatasetImport {
+  instrument_key: string;
+  timeframe: string;
+  version: string;
+  source_type: string;
+  source_label: string;
+  csv_text: string;
+  checksum: string | null;
 }

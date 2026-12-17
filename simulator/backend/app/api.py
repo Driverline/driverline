@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import timedelta
+from datetime import timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from . import auth, models
 from .clock import ClockError, advance_session, command_clock
 from .config import get_settings
-from .dataset_import import latest_dataset
+from .dataset_import import DatasetImportError, import_rows, latest_dataset, parse_csv_text
 from .db import get_db
 from .execution import OrderError, cancel_order, close_position, modify_position, place_order, snapshot_account
 from .market_data import TIMEFRAME_SECONDS
@@ -26,7 +26,8 @@ from .serializers import (
     session_state,
     session_summary,
 )
-from .timeutil import as_utc, utcnow
+from .timeframes import TimeframeError, aggregate_rows, validate_target_timeframe
+from .timeutil import as_utc, iso, utcnow
 from .valuation import account_metrics
 
 router = APIRouter()
@@ -69,6 +70,16 @@ class ModifyPositionRequest(BaseModel):
 
 class ClosePositionRequest(BaseModel):
     volume: float | None = None
+
+
+class AdminDatasetImportRequest(BaseModel):
+    instrument_key: str
+    timeframe: str = "M1"
+    version: str
+    source_type: str = "imported"
+    source_label: str
+    csv_text: str
+    checksum: str | None = None
 
 
 def _session_for(db: Session, session_id: str, user: models.SimUser) -> models.SimSession:
@@ -311,6 +322,7 @@ def get_session(
 @router.get("/api/sessions/{session_id}/candles")
 def get_candles(
     session_id: str,
+    timeframe: str | None = None,
     limit: int = 1500,
     user: models.SimUser = Depends(auth.current_user),
     db: Session = Depends(get_db),
@@ -318,9 +330,18 @@ def get_candles(
     session = _session_for(db, session_id, user)
     advance_session(db, session)
     dataset = db.get(models.SimDataset, session.dataset_id)
-    tf = TIMEFRAME_SECONDS[dataset.timeframe]
-    cutoff = as_utc(session.cursor_time) - timedelta(seconds=tf)
+    target_tf = (timeframe or dataset.timeframe).strip().upper()
+    try:
+        validate_target_timeframe(dataset.timeframe, target_tf)
+    except TimeframeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    base_tf = TIMEFRAME_SECONDS[dataset.timeframe]
+    target_seconds = TIMEFRAME_SECONDS[target_tf]
+    cursor = as_utc(session.cursor_time)
+    cutoff = cursor - timedelta(seconds=base_tf)
+    visible_until = cursor - timedelta(seconds=target_seconds)
     limit = max(1, min(limit, 5000))
+    fetch_limit = limit if target_tf == dataset.timeframe else min(20000, limit * (target_seconds // base_tf) + target_seconds // base_tf)
     rows = list(
         db.scalars(
             select(models.SimCandle)
@@ -330,17 +351,12 @@ def get_candles(
                 models.SimCandle.open_time <= cutoff,
             )
             .order_by(models.SimCandle.open_time.desc())
-            .limit(limit)
+            .limit(fetch_limit)
         )
     )
     rows.reverse()
-    db.commit()
-    return {
-        "session_id": session.id,
-        "sim_time": session.cursor_time.isoformat(),
-        "visible_until": cutoff.isoformat(),
-        "timeframe": dataset.timeframe,
-        "candles": [
+    if target_tf == dataset.timeframe:
+        candles = [
             {
                 "time": int(as_utc(row.open_time).timestamp()),
                 "open": row.open,
@@ -349,7 +365,30 @@ def get_candles(
                 "close": row.close,
             }
             for row in rows
-        ],
+        ]
+    else:
+        candles = aggregate_rows(
+            [
+                {
+                    "open_time": as_utc(row.open_time),
+                    "open": row.open,
+                    "high": row.high,
+                    "low": row.low,
+                    "close": row.close,
+                }
+                for row in rows
+            ],
+            base_timeframe=dataset.timeframe,
+            target_timeframe=target_tf,
+        )[-limit:]
+    db.commit()
+    return {
+        "session_id": session.id,
+        "sim_time": session.cursor_time.isoformat(),
+        "visible_until": visible_until.isoformat(),
+        "timeframe": target_tf,
+        "base_timeframe": dataset.timeframe,
+        "candles": candles,
     }
 
 
@@ -539,3 +578,100 @@ def close_open_position(
     state = session_state(db, session, user)
     db.commit()
     return {"position_id": position.id, "state": state}
+
+
+@router.get("/api/admin/datasets")
+def admin_list_datasets(
+    user: models.SimUser = Depends(auth.require_role("admin")), db: Session = Depends(get_db)
+) -> list[dict]:
+    rows = list(
+        db.execute(
+            select(models.SimDataset, models.SimInstrument)
+            .join(models.SimInstrument, models.SimInstrument.id == models.SimDataset.instrument_id)
+            .order_by(models.SimDataset.created_at.desc())
+        ).all()
+    )
+    latest_by_instrument: dict[str, str | None] = {}
+    out = []
+    for dataset, instrument in rows:
+        if instrument.id not in latest_by_instrument:
+            latest = latest_dataset(db, instrument.id)
+            latest_by_instrument[instrument.id] = latest.id if latest else None
+        out.append(
+            {
+                "id": dataset.id,
+                "instrument_key": instrument.source_key,
+                "display_name": instrument.display_name,
+                "timeframe": dataset.timeframe,
+                "version": dataset.version,
+                "source_type": dataset.source_type,
+                "source_label": dataset.source_label,
+                "checksum": dataset.checksum,
+                "row_count": dataset.row_count,
+                "validation_state": dataset.validation_state,
+                "start_time": iso(dataset.start_time),
+                "end_time": iso(dataset.end_time),
+                "created_at": iso(dataset.created_at),
+                "is_latest": latest_by_instrument[instrument.id] == dataset.id,
+            }
+        )
+    return out
+
+
+@router.post("/api/admin/datasets/import")
+def admin_import_dataset(
+    payload: AdminDatasetImportRequest,
+    user: models.SimUser = Depends(auth.require_role("admin")),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    if len(payload.csv_text) > 20_000_000:
+        raise HTTPException(status_code=413, detail="CSV payload is too large for a direct upload (limit 20 MB).")
+    try:
+        rows = parse_csv_text(payload.csv_text)
+        dataset = import_rows(
+            db,
+            instrument_key=payload.instrument_key,
+            timeframe=payload.timeframe,
+            version=payload.version,
+            rows=rows,
+            source_type=payload.source_type,
+            source_label=payload.source_label,
+            expected_checksum=payload.checksum,
+        )
+    except DatasetImportError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="dataset.imported",
+            entity_type="sim_dataset",
+            entity_id=dataset.id,
+            meta={
+                "instrument_key": payload.instrument_key.lower(),
+                "timeframe": dataset.timeframe,
+                "version": dataset.version,
+                "source_type": dataset.source_type,
+                "row_count": dataset.row_count,
+            },
+        )
+    )
+    db.commit()
+    instrument = db.get(models.SimInstrument, dataset.instrument_id)
+    return {
+        "dataset": {
+            "id": dataset.id,
+            "instrument_key": instrument.source_key,
+            "display_name": instrument.display_name,
+            "timeframe": dataset.timeframe,
+            "version": dataset.version,
+            "source_type": dataset.source_type,
+            "source_label": dataset.source_label,
+            "checksum": dataset.checksum,
+            "row_count": dataset.row_count,
+            "validation_state": dataset.validation_state,
+            "start_time": iso(dataset.start_time),
+            "end_time": iso(dataset.end_time),
+        }
+    }
