@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
+from app import models
 from tests.conftest import make_session
 
 
@@ -118,6 +121,41 @@ def test_session_and_position_ownership(client):
     session_id = state["session"]["id"]
     assert client.get("/api/sessions/not-a-real-id").status_code == 404
     assert client.get("/api/sessions/not-a-real-id/candles").status_code == 404
+
+
+def test_auth_config_prefers_real_dataset_over_newer_sample(db, client):
+    instrument = db.scalar(select(models.SimInstrument).where(models.SimInstrument.source_key == "eurusd"))
+    sample = db.scalar(select(models.SimDataset).where(models.SimDataset.instrument_id == instrument.id))
+    real = models.SimDataset(
+        instrument_id=instrument.id,
+        timeframe=sample.timeframe,
+        version="pilot-eurusd-m1-test-v1",
+        source_type="broker_export",
+        source_label="Broker EURUSD export",
+        checksum=sample.checksum,
+        start_time=sample.start_time,
+        end_time=sample.end_time,
+        row_count=sample.row_count,
+        validation_state="valid",
+        created_at=sample.created_at - timedelta(days=1),
+    )
+    db.add(real)
+    db.commit()
+
+    config = client.get("/api/auth/config").json()
+    by_key = {dataset["instrument_key"]: dataset for dataset in config["datasets"]}
+    assert set(by_key) == {"eurusd", "v10"}
+    assert by_key["eurusd"]["source_type"] == "broker_export"
+    assert by_key["eurusd"]["version"] == "pilot-eurusd-m1-test-v1"
+    assert by_key["eurusd"]["source_label"] == "Broker EURUSD export"
+    assert by_key["v10"]["source_type"] == "sample"
+
+    _login(client)
+    created = client.post(
+        "/api/sessions", json={"instrument_key": "eurusd"}, headers={"X-Sim-Request": "1"}
+    )
+    assert created.status_code == 200
+    assert created.json()["session"]["dataset"]["version"] == "pilot-eurusd-m1-test-v1"
 
 
 def test_sso_disabled_by_default(client):

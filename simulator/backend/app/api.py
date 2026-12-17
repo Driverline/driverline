@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from . import auth, models
 from .clock import ClockError, advance_session, command_clock
 from .config import get_settings
+from .dataset_import import latest_dataset
 from .db import get_db
 from .execution import OrderError, cancel_order, close_position, modify_position, place_order, snapshot_account
 from .market_data import TIMEFRAME_SECONDS
@@ -91,12 +92,35 @@ def health() -> dict:
 
 
 @router.get("/api/auth/config")
-def auth_config() -> dict:
+def auth_config(db: Session = Depends(get_db)) -> dict:
     settings = get_settings()
+    datasets = []
+    instruments = list(
+        db.scalars(
+            select(models.SimInstrument)
+            .where(models.SimInstrument.active.is_(True))
+            .order_by(models.SimInstrument.display_name.asc())
+        )
+    )
+    for instrument in instruments:
+        dataset = latest_dataset(db, instrument.id)
+        if dataset is None:
+            continue
+        datasets.append(
+            {
+                "instrument_key": instrument.source_key,
+                "display_name": instrument.display_name,
+                "timeframe": dataset.timeframe,
+                "version": dataset.version,
+                "source_type": dataset.source_type,
+                "source_label": dataset.source_label,
+            }
+        )
     return {
         "app_name": settings.app_name,
         "dev_auth": settings.demo_login_enabled,
         "sso_enabled": settings.sso_configured,
+        "datasets": datasets,
     }
 
 
@@ -204,15 +228,7 @@ def create_session(
     )
     if instrument is None or not instrument.tradable:
         raise HTTPException(status_code=404, detail="Pilot instrument not found or not tradable.")
-    dataset = db.scalar(
-        select(models.SimDataset)
-        .where(
-            models.SimDataset.instrument_id == instrument.id,
-            models.SimDataset.validation_state == "valid",
-        )
-        .order_by(models.SimDataset.created_at.desc())
-        .limit(1)
-    )
+    dataset = latest_dataset(db, instrument.id)
     if dataset is None:
         raise HTTPException(status_code=409, detail="No validated dataset is loaded for this instrument.")
 

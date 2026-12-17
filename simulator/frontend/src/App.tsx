@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AuthConfig, Candle, Instrument, SessionState, User } from './types';
 import { ApiError, api } from './lib/api';
 import { money, num, simTime } from './lib/format';
+import { loadedDataSummary, sessionDataSummary } from './lib/datasetSource';
 import { Login } from './components/Login';
 import { ChartPanel } from './components/ChartPanel';
 import { AccountPanel } from './components/AccountPanel';
@@ -252,6 +253,8 @@ export default function App() {
   }
 
   const activeInstrument = instruments.find((i) => i.key === activeKey);
+  const loadedDatasets = config.datasets ?? [];
+  const currentDataset = session?.session.dataset;
   const status = session?.session.status ?? 'paused';
   const rate = session?.session.rate ?? 365;
   const rateOptions = RATE_OPTIONS.includes(rate) ? RATE_OPTIONS : [...RATE_OPTIONS, rate].sort((a, b) => a - b);
@@ -493,8 +496,11 @@ export default function App() {
           TradeLens Trading Simulator · Educational use only · No real money, broker connection, or investment advice.
         </span>
         <span>
-          Pilot instruments: v10 (synthetic) and eurusd (forex). Price data is generated sample data; trading values are
-          simulator policy, not confirmed broker specifications.
+          Pilot instruments: v10 (synthetic) and eurusd (forex).{' '}
+          {currentDataset
+            ? sessionDataSummary(currentDataset, loadedDatasets)
+            : loadedDataSummary(loadedDatasets)}{' '}
+          Trading values are simulator policy, not confirmed broker specifications.
         </span>
       </footer>
     </div>

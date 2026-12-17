@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
 from . import models
@@ -291,6 +291,23 @@ def import_rows(
     )
     db.flush()
     return dataset
+
+
+def latest_dataset(db: Session, instrument_id: str) -> models.SimDataset | None:
+    """Return the dataset a new session should use: newest real data, else sample."""
+    return db.scalar(
+        select(models.SimDataset)
+        .where(
+            models.SimDataset.instrument_id == instrument_id,
+            models.SimDataset.validation_state == "valid",
+        )
+        .order_by(
+            case((models.SimDataset.source_type == "sample", 1), else_=0),
+            models.SimDataset.created_at.desc(),
+            models.SimDataset.id.desc(),
+        )
+        .limit(1)
+    )
 
 
 def import_csv_file(

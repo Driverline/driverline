@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AuthConfig } from '../types';
 import { ApiError } from '../lib/api';
+import { loadedDataSummary } from '../lib/datasetSource';
 
 interface Props {
   config: AuthConfig;
@@ -23,6 +24,8 @@ export function Login({ config, onDevLogin }: Props) {
       setBusy(false);
     }
   }
+
+  const datasets = config.datasets ?? [];
 
   return (
     <div className="login-shell">
@@ -81,8 +84,7 @@ export function Login({ config, onDevLogin }: Props) {
         )}
 
         <p className="login-disclaimer">
-          Educational use only. Simulated results are not a promise of future performance. Pilot data is sample data,
-          not historical market data.
+          Educational use only. Simulated results are not a promise of future performance. {loadedDataSummary(datasets)}
         </p>
       </section>
     </div>

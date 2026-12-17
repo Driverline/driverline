@@ -1,7 +1,17 @@
+export interface LoadedDataset {
+  instrument_key: string;
+  display_name: string;
+  timeframe: string;
+  version: string;
+  source_type: string;
+  source_label: string;
+}
+
 export interface AuthConfig {
   app_name: string;
   dev_auth: boolean;
   sso_enabled: boolean;
+  datasets: LoadedDataset[];
 }
 
 export interface User {
