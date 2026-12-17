@@ -29,7 +29,10 @@ Status: **Phase 1 core application implemented**. See "Remaining Phase 1 and ext
   roles (`student`, `trader`, `instructor`, `admin`), ownership checks.
 - **TradeLens SSO bridge behind a feature flag**: additive route in `app/simulator_sso.py`, off unless
   `SIMULATOR_SSO=1`. Ed25519 short-lived assertion, one-time `jti`, allow-listed callback, POST form
-  handoff, simulator-owned session. Existing TradeLens login logic and tables are unchanged.
+  handoff, simulator-owned session. The assertion carries a `name` claim from the sanitized email local
+  part (never the full email). The simulator stores it as a clean display name of at most 80 characters,
+  or `TradeLens user` if no usable name is sent. Roles stay `trader` only. Existing TradeLens login
+  logic and tables are unchanged.
 - **Local demo sign-in behind a flag**: `SIM_DEV_AUTH=1` only. It is off by default.
 - **Dataset import and validation**: command-line importer and admin upload UI/API for the two pilot
   instruments. It validates OHLC rows, stores immutable dataset versions with a SHA-256 checksum, and
@@ -49,7 +52,7 @@ Status: **Phase 1 core application implemented**. See "Remaining Phase 1 and ext
 - **Fail-closed production settings**: demo login and SSO are off by default. Production refuses
   `SIM_DEV_AUTH=1` and requires a key, HTTPS URLs, and a secure cookie if SSO is enabled.
 - **Tests**:
-  - `backend/tests/`: 52 tests for catalogue, dataset import and versioning, market-closure gaps, future-bar release guards,
+  - `backend/tests/`: 54 tests for catalogue, dataset import and versioning, market-closure gaps, future-bar release guards,
     production settings, replay cursor, clock, execution, risk, API, WebSocket, SSO.
   - `tests/test_simulator_sso.py` (repository root): bridge flag off/on, allow-list, signed-out redirect,
     assertion verification, key-misconfiguration response.

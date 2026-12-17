@@ -61,6 +61,15 @@ def _private_key():
     return key
 
 
+def _display_name(user: dict) -> str | None:
+    """Derive a short display name from the email local part. Never send the full address."""
+    email = str(user.get("email") or "").strip()
+    local = email.split("@", 1)[0] if "@" in email else ""
+    cleaned = "".join(ch for ch in local if ch.isprintable() and ch not in "<>{}")
+    cleaned = " ".join(cleaned.split())[:40].strip()
+    return cleaned or None
+
+
 def issue_assertion(user: dict, state: str, now: int | None = None) -> str:
     """Create a compact EdDSA assertion for this signed-in TradeLens user."""
     now = int(time.time() if now is None else now)
@@ -79,6 +88,9 @@ def issue_assertion(user: dict, state: str, now: int | None = None) -> str:
         "state": state,
         "pt": auth._tag(user["pw_hash"]),
     }
+    name = _display_name(user)
+    if name:
+        claims["name"] = name
     header = {
         "alg": "EdDSA",
         "typ": "JWT",

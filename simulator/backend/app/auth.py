@@ -92,6 +92,20 @@ def require_role(role: str):
     return dependency
 
 
+_DISPLAY_NAME_MAX = 80
+
+
+def clean_display_name(value: object) -> str | None:
+    """Make a display name safe to store: text only, no control or markup characters, short."""
+    if not isinstance(value, str):
+        return None
+    cleaned = "".join(ch for ch in value if ch.isprintable() and ch not in "<>{}")
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > _DISPLAY_NAME_MAX:
+        cleaned = cleaned[:_DISPLAY_NAME_MAX].rstrip()
+    return cleaned or None
+
+
 def ensure_user(
     db: Session,
     *,
@@ -117,8 +131,11 @@ def ensure_user(
         db.add(user)
         db.flush()
         db.add(SimUserRole(user_id=user.id, role=default_role))
-    elif credential_tag is not None:
-        user.credential_tag = credential_tag
+    else:
+        if credential_tag is not None:
+            user.credential_tag = credential_tag
+        if display_name is not None and user.display_name != display_name:
+            user.display_name = display_name
     if user.status != "active":
         raise HTTPException(status_code=403, detail="This simulator account is not active.")
     db.flush()
@@ -173,6 +190,7 @@ def redeem_sso(db: Session, assertion: str, now: datetime | None = None) -> tupl
         db,
         provider="tradelens",
         external_subject=str(claims["sub"]),
+        display_name=clean_display_name(claims.get("name")) or "TradeLens user",
         default_role="trader",
         credential_tag=claims.get("pt"),
     )

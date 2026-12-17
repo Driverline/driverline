@@ -100,3 +100,43 @@ def test_redeem_creates_simulator_user_and_rejects_replay(db, monkeypatch):
         redeem_sso(db, token, now=now)
     assert exc.value.status_code == 401
     assert "already" in exc.value.detail.lower()
+
+
+def test_redeem_maps_safe_display_name_and_keeps_trader_role(db, monkeypatch):
+    private_pem, public_pem = _keys()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "sso_enabled", True)
+    monkeypatch.setattr(settings, "sso_public_key", public_pem)
+    now = datetime.now(timezone.utc)
+    token = sign_assertion(
+        private_pem,
+        _claims(
+            now,
+            sub="77",
+            jti="jti-name-1",
+            name="  Ada <Admin>\n  Lovelace " + "x" * 100,
+            role="admin",
+            roles=["admin"],
+        ),
+    )
+    user, _ = redeem_sso(db, token, now=now)
+    assert user.display_name is not None
+    assert user.display_name.startswith("Ada Admin Lovelace")
+    assert len(user.display_name) <= 80
+    assert "<" not in user.display_name and "\n" not in user.display_name
+    assert user.email is None
+    roles = list(db.scalars(select(models.SimUserRole.role).where(models.SimUserRole.user_id == user.id)))
+    assert roles == ["trader"]
+
+
+def test_redeem_uses_fallback_display_name_without_name_claim(db, monkeypatch):
+    private_pem, public_pem = _keys()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "sso_enabled", True)
+    monkeypatch.setattr(settings, "sso_public_key", public_pem)
+    now = datetime.now(timezone.utc)
+    token = sign_assertion(private_pem, _claims(now, sub="78", jti="jti-name-2", name="  <>{}\n "))
+    user, _ = redeem_sso(db, token, now=now)
+    assert user.display_name == "TradeLens user"
+    roles = list(db.scalars(select(models.SimUserRole.role).where(models.SimUserRole.user_id == user.id)))
+    assert roles == ["trader"]

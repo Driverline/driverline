@@ -132,8 +132,16 @@ class SimulatorSsoBridge(unittest.TestCase):
         )
         self.assertEqual(claims["sub"], str(self.uid))
         self.assertEqual(claims["state"], state)
+        self.assertEqual(claims["name"], "sso")
+        self.assertNotIn("sso@t.example", str(claims))
         self.assertNotIn("pw_hash", claims)
         self.assertLessEqual(claims["exp"] - claims["iat"], 120)
+
+    def test_display_name_claim_is_sanitized_and_never_contains_full_email(self):
+        self.assertEqual(simulator_sso._display_name({"email": "  Ada <x>\n@example.com"}), "Ada x")
+        self.assertEqual(simulator_sso._display_name({"email": "a" * 100 + "@example.com"}), "a" * 40)
+        self.assertIsNone(simulator_sso._display_name({"email": "  @example.com"}))
+        self.assertIsNone(simulator_sso._display_name({}))
 
     def test_missing_key_returns_503_and_hides_details(self):
         os.environ["SIMULATOR_SSO"] = "1"
