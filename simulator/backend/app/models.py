@@ -106,6 +106,8 @@ class SimDataset(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     validation_state: Mapped[str] = mapped_column(String(16), nullable=False, default="valid")
     storage_uri: Mapped[str | None] = mapped_column(String(512))
+    tick_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tick_storage_uri: Mapped[str | None] = mapped_column(String(512))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -119,6 +121,14 @@ class SimCandle(Base):
     high: Mapped[float] = mapped_column(Float, nullable=False)
     low: Mapped[float] = mapped_column(Float, nullable=False)
     close: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class SimTick(Base):
+    __tablename__ = "sim_market_ticks"
+
+    dataset_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_datasets.id"), primary_key=True)
+    tick_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    price: Mapped[float] = mapped_column(Float, nullable=False)
 
 
 class SimSession(Base):

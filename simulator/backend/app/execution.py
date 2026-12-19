@@ -18,6 +18,7 @@ from .models import (
     SimRiskEvent,
     SimRiskRule,
     SimSession,
+    SimTick,
 )
 from .risk import RiskBlocked, evaluate_order_risk
 from .timeutil import as_utc, utcnow
@@ -26,6 +27,7 @@ from .valuation import (
     latest_closed_candle,
     open_positions,
     position_exit_price,
+    position_floating,
     quote,
 )
 
@@ -100,8 +102,15 @@ def _record_margin_reject(db: Session, session: SimSession, account: SimAccount,
     )
 
 
-def _open_position(db: Session, session: SimSession, account: SimAccount, order: SimOrder, fill_price: float) -> SimPosition:
-    instrument = db.get(SimInstrument, session.instrument_id)
+def _open_position(
+    db: Session,
+    session: SimSession,
+    account: SimAccount,
+    order: SimOrder,
+    fill_price: float,
+    instrument: SimInstrument | None = None,
+) -> SimPosition:
+    instrument = instrument or db.get(SimInstrument, session.instrument_id)
     commission = _commission(instrument.spec, order.volume)
     position = SimPosition(
         session_id=session.id,
@@ -151,8 +160,9 @@ def _close_at_price(
     volume: float,
     price: float,
     deal_type: str,
+    instrument: SimInstrument | None = None,
 ) -> float:
-    instrument = db.get(SimInstrument, session.instrument_id)
+    instrument = instrument or db.get(SimInstrument, session.instrument_id)
     direction = 1.0 if position.side == "buy" else -1.0
     pnl = (price - float(position.entry_price)) * direction * float(instrument.spec["contract_size"]) * volume
     commission = _commission(instrument.spec, volume)
@@ -384,6 +394,7 @@ def apply_swap_rollovers(
     account: SimAccount,
     from_time: datetime,
     to_time: datetime,
+    positions: list[SimPosition] | None = None,
 ) -> float:
     """Charge or credit daily swap for open positions at each UTC midnight."""
     from_time = as_utc(from_time)
@@ -400,7 +411,8 @@ def apply_swap_rollovers(
     if not boundaries:
         return 0.0
 
-    positions = open_positions(db, session.id)
+    if positions is None:
+        positions = open_positions(db, session.id)
     if not positions:
         return 0.0
     instrument = db.get(SimInstrument, session.instrument_id)
@@ -506,6 +518,16 @@ def _pending_trigger(order: SimOrder, bar: SimCandle) -> float | None:
     return None
 
 
+def _pending_orders(db: Session, session_id: str) -> list[SimOrder]:
+    return list(
+        db.scalars(
+            select(SimOrder)
+            .where(SimOrder.session_id == session_id, SimOrder.status == "pending")
+            .order_by(SimOrder.created_at.asc())
+        )
+    )
+
+
 def process_bar(db: Session, session: SimSession, bar: SimCandle) -> None:
     """Process one completed bar: trailing, pending orders, then SL/TP."""
     account = db.scalar(select(SimAccount).where(SimAccount.session_id == session.id))
@@ -518,13 +540,7 @@ def process_bar(db: Session, session: SimSession, bar: SimCandle) -> None:
         _apply_bar_stop_targets(db, session, account, position, bar)
 
     # Pending orders. Each fill is then exposed to the same bar's protective exits.
-    pending = list(
-        db.scalars(
-            select(SimOrder)
-            .where(SimOrder.session_id == session.id, SimOrder.status == "pending")
-            .order_by(SimOrder.created_at.asc())
-        )
-    )
+    pending = _pending_orders(db, session.id)
     for order in pending:
         fill_price = _pending_trigger(order, bar)
         if fill_price is None:
@@ -542,6 +558,165 @@ def process_bar(db: Session, session: SimSession, bar: SimCandle) -> None:
             continue
         position = _open_position(db, session, account, order, fill_price)
         _apply_bar_stop_targets(db, session, account, position, bar, allow_trailing=False)
+
+
+def _tick_stop_targets(
+    db: Session,
+    session: SimSession,
+    account: SimAccount,
+    position: SimPosition,
+    price: float,
+    allow_trailing: bool = True,
+    instrument: SimInstrument | None = None,
+) -> None:
+    """Apply a single tick price to one open position in chronological order."""
+    if position.status != "open":
+        return
+    if allow_trailing and position.trailing_stop:
+        distance = float(position.trailing_stop)
+        if position.side == "buy":
+            candidate = price - distance
+            if position.stop_loss is None or candidate > float(position.stop_loss):
+                position.stop_loss = candidate
+        else:
+            candidate = price + distance
+            if position.stop_loss is None or candidate < float(position.stop_loss):
+                position.stop_loss = candidate
+
+    stop = float(position.stop_loss) if position.stop_loss is not None else None
+    target = float(position.take_profit) if position.take_profit is not None else None
+    if position.side == "buy":
+        sl_hit = stop is not None and price <= stop
+        tp_hit = target is not None and price >= target
+    else:
+        sl_hit = stop is not None and price >= stop
+        tp_hit = target is not None and price <= target
+    if not sl_hit and not tp_hit:
+        return
+    if sl_hit and tp_hit:
+        # Cannot happen with valid stop/target sides, but stay conservative.
+        position.ambiguous = True
+    if sl_hit:
+        fill = min(price, stop) if position.side == "buy" else max(price, stop)
+        _close_at_price(
+            db, session, account, position, float(position.volume), fill, "sl", instrument=instrument
+        )
+    else:
+        fill = max(price, target) if position.side == "buy" else min(price, target)
+        _close_at_price(
+            db, session, account, position, float(position.volume), fill, "tp", instrument=instrument
+        )
+
+
+def _tick_pending_trigger(order: SimOrder, price: float) -> float | None:
+    limit = float(order.limit_price) if order.limit_price is not None else None
+    stop = float(order.stop_price) if order.stop_price is not None else None
+    if order.order_type == "limit":
+        if order.side == "buy" and limit is not None and price <= limit:
+            return min(price, limit)
+        if order.side == "sell" and limit is not None and price >= limit:
+            return max(price, limit)
+    elif order.order_type == "stop":
+        if order.side == "buy" and stop is not None and price >= stop:
+            return max(price, stop)
+        if order.side == "sell" and stop is not None and price <= stop:
+            return min(price, stop)
+    return None
+
+
+def _free_margin_estimate(
+    account: SimAccount,
+    instrument: SimInstrument,
+    positions: list[SimPosition],
+    mid: float,
+) -> float:
+    """In-memory free margin for the tick path, using the current tick price as mid."""
+    spec = instrument.spec
+    spread = float(spec.get("spread_price", 0.0))
+    half = spread / 2.0
+    bid, ask = mid - half, mid + half
+    contract_size = float(spec["contract_size"])
+    margin_rate = float(spec["margin_rate"])
+    floating = 0.0
+    margin = 0.0
+    for position in positions:
+        if position.status != "open":
+            continue
+        volume = float(position.volume)
+        floating += position_floating(position, bid, ask, spec)
+        margin += mid * contract_size * volume * margin_rate
+    return float(account.balance) + floating - margin
+
+
+class TickReplayState:
+    """In-memory session state for a tick replay batch.
+
+    The tick loop must not query or flush on every tick. Positions, pending orders,
+    the account, and the instrument are loaded once and kept in memory. Events that
+    write rows (fills, exits, rejects) flush at trade events and at the end of the
+    batch, not on every tick.
+    """
+
+    def __init__(
+        self,
+        db: Session,
+        session: SimSession,
+        account: SimAccount | None,
+        instrument: SimInstrument,
+    ):
+        self.session = session
+        self.account = account
+        self.instrument = instrument
+        self.positions: list[SimPosition] = open_positions(db, session.id)
+        self.pending: list[SimOrder] = _pending_orders(db, session.id)
+
+    def reload(self, db: Session) -> None:
+        self.positions = open_positions(db, self.session.id)
+        self.pending = _pending_orders(db, self.session.id)
+
+
+def process_ticks(db: Session, session: SimSession, ticks: list[SimTick], state: TickReplayState) -> None:
+    """Process ticks in time order with no database queries or flushes per tick."""
+    account = state.account
+    if account is None:
+        return
+    instrument = state.instrument
+    positions = state.positions
+    pending = state.pending
+    for tick in ticks:
+        session.cursor_time = as_utc(tick.tick_time)
+        price = float(tick.price)
+        for position in positions:
+            if position.status == "open":
+                _tick_stop_targets(
+                    db, session, account, position, price, instrument=instrument
+                )
+        for order in pending:
+            if order.status != "pending":
+                continue
+            fill_price = _tick_pending_trigger(order, price)
+            if fill_price is None:
+                continue
+            required = _required_margin(instrument.spec, fill_price, float(order.volume))
+            free_margin = _free_margin_estimate(account, instrument, positions, price)
+            if required > free_margin + 1e-9:
+                _record_margin_reject(
+                    db,
+                    session,
+                    account,
+                    order,
+                    f"Insufficient free margin at trigger: need {required:.2f}, have {free_margin:.2f}.",
+                )
+                continue
+            position = _open_position(
+                db, session, account, order, fill_price, instrument=instrument
+            )
+            positions.append(position)
+            _tick_stop_targets(
+                db, session, account, position, price, allow_trailing=False, instrument=instrument
+            )
+    state.positions = [p for p in positions if p.status == "open"]
+    state.pending = [o for o in pending if o.status == "pending"]
 
 
 def snapshot_account(db: Session, session: SimSession, account: SimAccount) -> SimAccountSnapshot:

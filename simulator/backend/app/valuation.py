@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .market_data import TIMEFRAME_SECONDS
-from .models import SimAccount, SimCandle, SimDataset, SimDeal, SimInstrument, SimPosition, SimSession
+from .models import SimAccount, SimCandle, SimDataset, SimDeal, SimInstrument, SimPosition, SimSession, SimTick
 from .timeutil import as_utc
 
 
@@ -39,7 +39,29 @@ def initial_price(db: Session, session: SimSession) -> float:
     return float(first.open) if first else 0.0
 
 
+def released_tick_cutoff(session: SimSession, dataset: SimDataset) -> datetime | None:
+    """Ticks become visible only after the bar that contains them is released."""
+    if int(dataset.tick_count or 0) <= 0 or session.last_bar_time is None:
+        return None
+    return as_utc(session.last_bar_time) + timedelta(seconds=tf_seconds(dataset))
+
+
 def mid_price(db: Session, session: SimSession) -> float:
+    dataset = db.get(SimDataset, session.dataset_id)
+    cutoff = released_tick_cutoff(session, dataset) if dataset is not None else None
+    if cutoff is not None:
+        tick_price = db.scalar(
+            select(SimTick.price)
+            .where(
+                SimTick.dataset_id == session.dataset_id,
+                SimTick.tick_time >= session.start_time,
+                SimTick.tick_time < cutoff,
+            )
+            .order_by(SimTick.tick_time.desc())
+            .limit(1)
+        )
+        if tick_price is not None:
+            return float(tick_price)
     candle = latest_closed_candle(db, session)
     return float(candle.close) if candle else initial_price(db, session)
 

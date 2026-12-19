@@ -9,7 +9,7 @@ from . import models
 from .clock import advance_session
 from .market_data import TIMEFRAME_SECONDS
 from .timeutil import as_utc, iso
-from .valuation import account_metrics, open_positions, position_floating, quote
+from .valuation import account_metrics, open_positions, position_floating, quote, released_tick_cutoff
 
 
 def instrument_view(instrument: models.SimInstrument) -> dict:
@@ -184,6 +184,19 @@ def session_state(db: Session, session: models.SimSession, user: models.SimUser)
         )
         or 0
     )
+    visible_ticks = 0
+    tick_cutoff = released_tick_cutoff(session, dataset)
+    if tick_cutoff is not None:
+        visible_ticks = int(
+            db.scalar(
+                select(func.count()).select_from(models.SimTick).where(
+                    models.SimTick.dataset_id == session.dataset_id,
+                    models.SimTick.tick_time >= session.start_time,
+                    models.SimTick.tick_time < tick_cutoff,
+                )
+            )
+            or 0
+        )
     return {
         "session": {
             "id": session.id,
@@ -218,10 +231,12 @@ def session_state(db: Session, session: models.SimSession, user: models.SimUser)
                 "source_label": dataset.source_label,
                 "checksum": dataset.checksum,
                 "row_count": dataset.row_count,
+                "tick_count": int(dataset.tick_count or 0),
                 "start_time": iso(dataset.start_time),
                 "end_time": iso(dataset.end_time),
             },
             "visible_bars": visible_bars,
+            "visible_ticks": visible_ticks,
             "position_count": len(positions),
             "pending_order_count": len(pending),
         },

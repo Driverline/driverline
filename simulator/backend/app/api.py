@@ -13,7 +13,14 @@ from sqlalchemy.orm import Session
 from . import auth, models
 from .clock import ClockError, advance_session, command_clock
 from .config import get_settings
-from .dataset_import import DatasetImportError, import_rows, latest_dataset, parse_csv_text
+from .dataset_import import (
+    DatasetImportError,
+    import_rows,
+    import_tick_rows,
+    latest_dataset,
+    parse_csv_text,
+    parse_tick_csv_text,
+)
 from .db import get_db
 from .execution import OrderError, cancel_order, close_position, modify_position, place_order, snapshot_account
 from .market_data import TIMEFRAME_SECONDS
@@ -28,7 +35,7 @@ from .serializers import (
 )
 from .timeframes import TimeframeError, aggregate_rows, validate_target_timeframe
 from .timeutil import as_utc, iso, utcnow
-from .valuation import account_metrics
+from .valuation import account_metrics, released_tick_cutoff
 
 router = APIRouter()
 
@@ -78,6 +85,14 @@ class AdminDatasetImportRequest(BaseModel):
     version: str
     source_type: str = "imported"
     source_label: str
+    csv_text: str
+    checksum: str | None = None
+
+
+class AdminTickImportRequest(BaseModel):
+    instrument_key: str
+    timeframe: str = "M1"
+    version: str
     csv_text: str
     checksum: str | None = None
 
@@ -392,6 +407,42 @@ def get_candles(
     }
 
 
+@router.get("/api/sessions/{session_id}/ticks")
+def get_ticks(
+    session_id: str,
+    limit: int = 500,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    session = _session_for(db, session_id, user)
+    advance_session(db, session)
+    dataset = db.get(models.SimDataset, session.dataset_id)
+    limit = max(1, min(limit, 5000))
+    cutoff = released_tick_cutoff(session, dataset)
+    rows: list[models.SimTick] = []
+    if cutoff is not None:
+        rows = list(
+            db.scalars(
+                select(models.SimTick)
+                .where(
+                    models.SimTick.dataset_id == session.dataset_id,
+                    models.SimTick.tick_time >= session.start_time,
+                    models.SimTick.tick_time < cutoff,
+                )
+                .order_by(models.SimTick.tick_time.desc())
+                .limit(limit)
+            )
+        )
+    rows.reverse()
+    db.commit()
+    return {
+        "session_id": session.id,
+        "sim_time": session.cursor_time.isoformat(),
+        "tick_count": int(dataset.tick_count or 0),
+        "ticks": [{"time": iso(row.tick_time), "price": row.price} for row in rows],
+    }
+
+
 @router.post("/api/sessions/{session_id}/clock")
 def clock_command(
     session_id: str,
@@ -608,6 +659,7 @@ def admin_list_datasets(
                 "source_label": dataset.source_label,
                 "checksum": dataset.checksum,
                 "row_count": dataset.row_count,
+                "tick_count": int(dataset.tick_count or 0),
                 "validation_state": dataset.validation_state,
                 "start_time": iso(dataset.start_time),
                 "end_time": iso(dataset.end_time),
@@ -670,6 +722,64 @@ def admin_import_dataset(
             "source_label": dataset.source_label,
             "checksum": dataset.checksum,
             "row_count": dataset.row_count,
+            "tick_count": int(dataset.tick_count or 0),
+            "validation_state": dataset.validation_state,
+            "start_time": iso(dataset.start_time),
+            "end_time": iso(dataset.end_time),
+        }
+    }
+
+
+@router.post("/api/admin/datasets/ticks/import")
+def admin_import_ticks(
+    payload: AdminTickImportRequest,
+    user: models.SimUser = Depends(auth.require_role("admin")),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    if len(payload.csv_text) > 20_000_000:
+        raise HTTPException(status_code=413, detail="CSV payload is too large for a direct upload (limit 20 MB).")
+    try:
+        rows = parse_tick_csv_text(payload.csv_text)
+        dataset = import_tick_rows(
+            db,
+            instrument_key=payload.instrument_key,
+            timeframe=payload.timeframe,
+            version=payload.version,
+            rows=rows,
+            expected_checksum=payload.checksum,
+        )
+    except DatasetImportError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="dataset.ticks_imported",
+            entity_type="sim_dataset",
+            entity_id=dataset.id,
+            meta={
+                "instrument_key": payload.instrument_key.lower(),
+                "timeframe": dataset.timeframe,
+                "version": dataset.version,
+                "tick_count": int(dataset.tick_count or 0),
+            },
+        )
+    )
+    db.commit()
+    instrument = db.get(models.SimInstrument, dataset.instrument_id)
+    return {
+        "dataset": {
+            "id": dataset.id,
+            "instrument_key": instrument.source_key,
+            "display_name": instrument.display_name,
+            "timeframe": dataset.timeframe,
+            "version": dataset.version,
+            "source_type": dataset.source_type,
+            "source_label": dataset.source_label,
+            "checksum": dataset.checksum,
+            "row_count": dataset.row_count,
+            "tick_count": int(dataset.tick_count or 0),
             "validation_state": dataset.validation_state,
             "start_time": iso(dataset.start_time),
             "end_time": iso(dataset.end_time),

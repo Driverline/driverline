@@ -39,11 +39,17 @@ The simulator is a separate FastAPI + React application in `simulator/`. It has 
 ## Known limits and open items
 
 - **No independent penetration test.** A third-party review is still recommended before an accredited or public production launch.
-- **SSO staging proof is not complete.** Unit and integration tests verify signature, expiry, replay, allow-list, and state checks. End-to-end login through deployed TradeLens still needs a staging check with real keys.
-- **Tick replay is not implemented.** Execution uses conservative OHLC bars only. No verified tick dataset is bundled, and tick-level stop/take-profit sequencing is not claimed.
+- **SSO staging proof is complete.** Staging sign-in, nonce, state mismatch, wrong key, and rollback checks passed on 2026-12-19 (`docs/SIMULATOR_SSO_STAGING_PLAN.md`). Both flags are off after the drill. Production TradeLens SSO still needs owner approval and a production key pair.
+- **Tick replay is implemented in code.** A validated, immutable tick file can attach to a non-sample dataset version (`scripts/import_ticks.py`, admin tick import API). Replay uses tick time order for trailing stops, pending orders, stop loss, and take profit; bars without ticks keep the conservative OHLC rule. Ticks are released only after their bar closes and are covered by tests. No verified tick dataset is bundled.
 - **No real market data is bundled.** Data licensing, acquisition, and owner review of the pilot trading specifications remain operator tasks. The sample data is generated and clearly labelled.
 - **Demo login is a shared trader account.** `SIM_DEV_AUTH=1` is for local and public test instances only. It must stay off in production. Demo login always creates a trader account and cannot grant admin. Admin access needs `scripts/grant_role.py` after sign-in. Do not put real licensed data on a shared test instance.
 - **Free Render resources expire.** The test PostgreSQL instance expires 30 days after creation. Use separate production resources and secrets.
+
+## Phase 1 status
+
+See `docs/SIMULATOR_PHASE1_COMPLETION.md` for what is done and what still needs external action
+(real data and licensing, production resources and keys, production-sized load check, independent
+penetration test).
 
 ## Rollback path
 

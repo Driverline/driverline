@@ -3,7 +3,9 @@
 Independent simulator application. It does not share the TradeLens database, secrets, browser session,
 or deployment. Phase 1 has started after approval of the Phase 0 audit and Section 13.4 decisions.
 
-Status: **Phase 1 core application implemented**. See "Remaining Phase 1 and external items" below for what still needs real data, production hosts, or owner review.
+Status: **Phase 1 core application implemented, including optional tick replay**. Staging SSO is
+verified. See "Remaining Phase 1 and external items" below and `docs/SIMULATOR_PHASE1_COMPLETION.md`
+for what still needs real data, production hosts, or owner review.
 
 ## What is in this slice
 
@@ -19,6 +21,11 @@ Status: **Phase 1 core application implemented**. See "Remaining Phase 1 and ext
   of the dataset, append-only clock events, idempotent requests.
 - **Cursor-based replay**: only bars whose close time is at or before the simulated time are returned by
   the API, chart, and WebSocket stream. Future data is not sent and then hidden.
+- **Optional tick replay**: a validated, immutable tick file can be attached to a non-sample dataset
+  version. When a released bar has ticks, pending orders, trailing stops, stop loss, and take profit
+  run in tick time order. Bars without ticks keep the conservative OHLC stop-first rule. Ticks are
+  exposed through `/api/sessions/{id}/ticks` only after their bar is released. Quote prices use the
+  last released tick when tick data exists.
 - **Basic execution**: market, buy/sell limit, buy/sell stop, stop loss, take profit, trailing stop,
   partial and full close, commission hook, margin check, conservative OHLC stop-first rule, ambiguous
   outcome flag, idempotency keys.
@@ -52,8 +59,9 @@ Status: **Phase 1 core application implemented**. See "Remaining Phase 1 and ext
 - **Fail-closed production settings**: demo login and SSO are off by default. Production refuses
   `SIM_DEV_AUTH=1` and requires a key, HTTPS URLs, and a secure cookie if SSO is enabled.
 - **Tests**:
-  - `backend/tests/`: 54 tests for catalogue, dataset import and versioning, market-closure gaps, future-bar release guards,
-    production settings, replay cursor, clock, execution, risk, API, WebSocket, SSO.
+  - `backend/tests/`: 64 tests for catalogue, dataset import and versioning, market-closure gaps,
+    future-bar release guards, tick import, tick replay order, the no-query tick batch, mixed tick and
+    OHLC bars, production settings, replay cursor, clock, execution, risk, API, WebSocket, SSO.
   - `tests/test_simulator_sso.py` (repository root): bridge flag off/on, allow-list, signed-out redirect,
     assertion verification, key-misconfiguration response.
 
@@ -66,8 +74,8 @@ production or accredited use.
 
 The demo dataset is **generated sample data, not historical market data**. It is labelled `SAMPLE` in the
 UI for every session. The simulator seeds 2,880 M1 bars (2 days) for each pilot instrument on local
-startup. Live Deriv symbol availability, historical depth, tick data, licensing, and real broker specs
-were not verified in this environment.
+startup. Live Deriv symbol availability, historical depth, licensing, and real broker specs were not
+verified in this environment. The sample dataset has no ticks; tick files come only from operator data.
 
 ## Run locally
 
@@ -155,6 +163,37 @@ dataset. Only bars whose close time is at or before the simulation clock are rel
 The importer records `source_type` and `source_label` as supplied. It cannot verify that data is
 licensed or correct at the source; that remains an operator and owner review task.
 
+## Import tick data
+
+Ticks are optional and attach to an existing non-sample dataset version. Import the candle dataset
+first, then import one tick CSV for it:
+
+```bash
+cd simulator/backend
+.venv/bin/python scripts/import_ticks.py \
+  --instrument eurusd \
+  --timeframe M1 \
+  --version deriv-eurusd-2025-01 \
+  --file /path/to/eurusd_ticks.csv
+```
+
+The CSV needs a time column (`open_time`, `timestamp`, `time`, or `date`) and either a `price`
+column, or both `bid` and `ask` columns (the mid price is stored). Timestamps must be timezone-aware
+ISO 8601 or Unix seconds. Ticks must be in strict chronological order, aligned to the instrument
+tick size, finite and positive, and inside the dataset start and end time. The import is
+all-or-nothing and immutable: ticks already attached to a dataset version cannot be replaced. Import
+a new dataset version instead. Admin users can use `POST /api/admin/datasets/ticks/import` with the
+same CSV and an optional `checksum`.
+
+When a released bar has ticks, replay uses the tick price sequence for trailing stops, pending order
+triggers, stop loss, and take profit. The ambiguous flag is not set for tick-based exits. Bars with
+no ticks use the conservative OHLC rule (stop loss first when both levels are touched). Tick rows and
+quote prices stay hidden until the bar that contains them is released. Tick replay loads ticks in one
+query per advance and keeps session state in memory, so it does not query or flush on every tick.
+Trade events and the end of a tick batch flush once. In a mixed dataset, a bar without ticks uses the
+OHLC path; replay flushes pending tick changes before that bar and reloads tick state before the next
+tick bar.
+
 ## Tests
 
 ```bash
@@ -192,7 +231,30 @@ SIM_DATABASE_URL=... .venv/bin/alembic upgrade head
 ```
 
 Use a separate PostgreSQL database/project, separate runtime and migration roles, and a separate
-S3-compatible bucket for large datasets and reports when ingestion is added. Keep runtime DDL off.
+S3-compatible bucket for large datasets and reports. Keep runtime DDL off. The tick replay schema
+change is Alembic revision `c7a1e5d2b9f4` (adds `sim_market_ticks` and the dataset tick columns).
+
+Local replay smoke check (not a production capacity test):
+
+```bash
+cd simulator/backend
+SIM_DATABASE_URL=sqlite:///./data/load_smoke.db .venv/bin/python scripts/load_replay.py --bars 2880
+```
+
+Recorded local result on 2026-12-19: `processed=2880 bars elapsed=4.010s bars_per_sec=718.2`.
+
+Tick replay smoke check (1 open position, 60 synthetic ticks per bar, temporary SQLite database):
+
+```bash
+cd simulator/backend
+.venv/bin/python scripts/load_ticks.py --bars 2880 --ticks-per-bar 60
+```
+
+Recorded local result on 2026-12-19:
+`processed_bars=2880 processed_ticks=172800 elapsed=2.913s ticks_per_sec=59313.5 bars_per_sec=988.6`.
+Tick replay keeps positions, pending orders, and the account in memory for the batch, so it does not
+query or flush on every tick. Run both checks on production-sized hardware before launch, and add the
+independent penetration test listed in `docs/SIMULATOR_PHASE1_COMPLETION.md`.
 
 ### Enabling the TradeLens SSO bridge later
 
@@ -274,17 +336,19 @@ or a later approved SSO role mapping can grant admin.
 
 ## Remaining Phase 1 and external items
 
-These items need external inputs or owner decisions, or are intentionally not claimed yet:
+Code items are done: tick replay is implemented, SSO is verified on staging (2026-12-19, recorded in
+`docs/SIMULATOR_SSO_STAGING_PLAN.md`), and the replay load smoke check ran locally. These items still
+need external inputs, owner decisions, or third parties, so they are not claimed as complete:
 
-- **Real data and licensing**: actual historical dataset acquisition, licensing review, and owner
-  review of the pilot trading specifications. The generated sample data is clearly labelled.
-- **Tick replay**: not implemented. Execution uses conservative OHLC bars only. No verified tick
-  dataset is bundled, and tick-level stop/take-profit sequencing is not claimed.
-- **SSO end-to-end on staging**: the bridge and tests exist, but a real deployed TradeLens-to-simulator
-  sign-in still needs staging verification with production keys.
-- **Production hardening**: run the load smoke check on production-sized infrastructure, do an
-  independent penetration test, and configure separate production database, secrets, and archive
-  bucket. See `docs/SIMULATOR_SECURITY_REVIEW.md` for the code-level review and rollback path.
+- **Real data and licensing**: actual historical candle and tick dataset acquisition, licensing
+  review, and owner approval of the pilot trading specifications. The generated sample data is
+  clearly labelled. No real licensed data is bundled.
+- **Production deployment**: create separate production Render database, web service, archive bucket,
+  and a new production Ed25519 key pair. Owner approval is needed before any production TradeLens SSO
+  change. See `docs/SIMULATOR_PHASE1_COMPLETION.md` for the checklist.
+- **Production hardening**: run the load check on production-sized infrastructure and do an
+  independent penetration test. See `docs/SIMULATOR_SECURITY_REVIEW.md` for the code-level review and
+  rollback path.
 - **Phases 2–5**: classroom, assignments, grading, scenarios, AI coaching, and Academy integration.
 
 See `docs/SIMULATOR_SECURITY_REVIEW.md` for the Phase 1 security review and rollback steps.

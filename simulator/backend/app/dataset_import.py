@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import math
 import re
 from datetime import datetime, timedelta, timezone
@@ -319,6 +321,234 @@ def import_rows(
     )
     db.flush()
     return dataset
+
+
+def parse_tick_csv_text(text: str) -> list[dict[str, Any]]:
+    """Parse ticks from CSV text. Columns: time column and price, or bid and ask."""
+    with io.StringIO(text) as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise DatasetImportError("CSV file has no header row.")
+        normalized = {raw: raw.strip().lower() for raw in reader.fieldnames if raw is not None}
+        time_column = next(
+            (raw for raw, name in normalized.items() if name in TIME_COLUMNS),
+            None,
+        )
+        if time_column is None:
+            raise DatasetImportError(
+                "CSV must have a time column named open_time, timestamp, time, or date."
+            )
+        price_column = next((raw for raw, name in normalized.items() if name == "price"), None)
+        bid_column = next((raw for raw, name in normalized.items() if name == "bid"), None)
+        ask_column = next((raw for raw, name in normalized.items() if name == "ask"), None)
+        if price_column is None and (bid_column is None or ask_column is None):
+            raise DatasetImportError("Tick CSV must have a price column, or both bid and ask columns.")
+
+        rows: list[dict[str, Any]] = []
+        for line_no, raw_row in enumerate(reader, start=2):
+            values = [raw_row.get(column) for column in normalized]
+            if all(value is None or not str(value).strip() for value in values):
+                continue
+
+            def number(column: str, label: str) -> float:
+                raw_value = raw_row.get(column)
+                if raw_value is None or not str(raw_value).strip():
+                    raise DatasetImportError(f"CSV row {line_no}: missing {label} price.")
+                try:
+                    value = float(str(raw_value).strip())
+                except ValueError as exc:
+                    raise DatasetImportError(
+                        f"CSV row {line_no}: {label} price is not a number."
+                    ) from exc
+                if not math.isfinite(value) or value <= 0:
+                    raise DatasetImportError(f"CSV row {line_no}: {label} price must be finite and positive.")
+                return value
+
+            if price_column is not None:
+                price = number(price_column, "price")
+            else:
+                bid = number(bid_column, "bid")
+                ask = number(ask_column, "ask")
+                if bid > ask:
+                    raise DatasetImportError(f"CSV row {line_no}: bid price is greater than ask price.")
+                price = (bid + ask) / 2.0
+            rows.append(
+                {
+                    "tick_time": _parse_time(raw_row.get(time_column), line_no),
+                    "price": price,
+                }
+            )
+    if not rows:
+        raise DatasetImportError("CSV file has no tick rows.")
+    return rows
+
+
+def read_tick_csv_rows(path: str | Path) -> list[dict[str, Any]]:
+    csv_path = Path(path)
+    try:
+        text = csv_path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise DatasetImportError(f"Cannot read CSV file {csv_path}: {exc}") from exc
+    return parse_tick_csv_text(text)
+
+
+def validate_tick_rows(
+    rows: list[dict[str, Any]],
+    spec: dict[str, Any],
+    *,
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Validate ticks and return UTC-normalized copies. Raises DatasetImportError."""
+    if not rows:
+        raise DatasetImportError("Dataset has no ticks.")
+    tick = float(spec["tick_size"])
+    normalized: list[dict[str, Any]] = []
+    previous: datetime | None = None
+    for index, row in enumerate(rows):
+        label = f"Tick row {index + 1}"
+        if not isinstance(row, dict):
+            raise DatasetImportError(f"{label}: tick must be an object.")
+        tick_time = row.get("tick_time")
+        if not isinstance(tick_time, datetime) or tick_time.tzinfo is None:
+            raise DatasetImportError(f"{label}: tick_time must be a timezone-aware datetime.")
+        tick_time = tick_time.astimezone(timezone.utc)
+        try:
+            price = float(row["price"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DatasetImportError(f"{label}: price is missing or not a number.") from exc
+        if not math.isfinite(price) or price <= 0:
+            raise DatasetImportError(f"{label}: price must be finite and positive.")
+        if tick > 0 and abs(price / tick - round(price / tick)) > 1e-5:
+            raise DatasetImportError(f"{label}: price {price:g} is not aligned to tick size {tick:g}.")
+        if start_time is not None and tick_time < start_time.astimezone(timezone.utc):
+            raise DatasetImportError(f"{label}: tick time {tick_time.isoformat()} is before the dataset start.")
+        if end_time is not None and tick_time >= end_time.astimezone(timezone.utc):
+            raise DatasetImportError(f"{label}: tick time {tick_time.isoformat()} is at or after the dataset end.")
+        if previous is not None:
+            delta = (tick_time - previous).total_seconds()
+            if delta == 0:
+                raise DatasetImportError(f"{label}: duplicate tick time {tick_time.isoformat()}.")
+            if delta < 0:
+                raise DatasetImportError(f"{label}: ticks are not in chronological order.")
+        previous = tick_time
+        normalized.append({"tick_time": tick_time, "price": price})
+    return normalized
+
+
+def ticks_checksum(rows: list[dict[str, Any]]) -> str:
+    payload = [
+        [row["tick_time"].astimezone(timezone.utc).isoformat(), round(float(row["price"]), 8)]
+        for row in rows
+    ]
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+
+
+def _canonical_tick_csv(rows: list[dict[str, Any]]) -> bytes:
+    lines = ["timestamp,price"]
+    for row in rows:
+        lines.append(
+            ",".join(
+                [
+                    row["tick_time"].astimezone(timezone.utc).isoformat(),
+                    repr(row["price"]),
+                ]
+            )
+        )
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def import_tick_rows(
+    db: Session,
+    *,
+    instrument_key: str,
+    timeframe: str,
+    version: str,
+    rows: list[dict[str, Any]],
+    expected_checksum: str | None = None,
+) -> models.SimDataset:
+    """Attach immutable tick data to an existing non-sample dataset version."""
+    instrument = db.scalar(
+        select(models.SimInstrument).where(models.SimInstrument.source_key == instrument_key.strip().lower())
+    )
+    if instrument is None:
+        raise DatasetImportError(f"Instrument {instrument_key!r} is not a loaded pilot instrument.")
+    timeframe = timeframe.strip().upper()
+    version = version.strip()
+    if timeframe not in TIMEFRAME_SECONDS:
+        raise DatasetImportError(
+            f"Unsupported timeframe {timeframe!r}. Use one of: {', '.join(TIMEFRAME_SECONDS)}."
+        )
+    dataset = db.scalar(
+        select(models.SimDataset).where(
+            models.SimDataset.instrument_id == instrument.id,
+            models.SimDataset.timeframe == timeframe,
+            models.SimDataset.version == version,
+        )
+    )
+    if dataset is None:
+        raise DatasetImportError(
+            f"Dataset {version!r} does not exist for {instrument.source_key} {timeframe}. Import the candles first."
+        )
+    if dataset.source_type == "sample":
+        raise DatasetImportError("Ticks cannot be attached to a generated sample dataset.")
+    if int(dataset.tick_count or 0) > 0:
+        raise DatasetImportError(
+            f"Ticks already exist for dataset version {version!r}. Import a new dataset version instead."
+        )
+    normalized = validate_tick_rows(
+        rows,
+        instrument.spec,
+        start_time=dataset.start_time,
+        end_time=dataset.end_time,
+    )
+    checksum = ticks_checksum(normalized)
+    if expected_checksum is not None:
+        expected = expected_checksum.strip().lower()
+        if not CHECKSUM_RE.fullmatch(expected):
+            raise DatasetImportError("Expected checksum must be a 64-character SHA-256 hex value.")
+        if expected != checksum:
+            raise DatasetImportError(f"Checksum mismatch. Expected {expected}, computed {checksum}.")
+    archive_key = f"datasets/{instrument.source_key}/{timeframe}/{version}.ticks.csv"
+    try:
+        storage_uri = archive_dataset(archive_key, _canonical_tick_csv(normalized))
+    except ObjectStorageError as exc:
+        raise DatasetImportError(f"Tick archive upload failed. Nothing was imported: {exc}") from exc
+    db.bulk_insert_mappings(
+        models.SimTick,
+        [
+            {
+                "dataset_id": dataset.id,
+                "tick_time": row["tick_time"],
+                "price": row["price"],
+            }
+            for row in normalized
+        ],
+    )
+    dataset.tick_count = len(normalized)
+    dataset.tick_storage_uri = storage_uri
+    db.flush()
+    return dataset
+
+
+def import_tick_csv_file(
+    db: Session,
+    path: str | Path,
+    *,
+    instrument_key: str,
+    timeframe: str,
+    version: str,
+    expected_checksum: str | None = None,
+) -> models.SimDataset:
+    rows = read_tick_csv_rows(path)
+    return import_tick_rows(
+        db,
+        instrument_key=instrument_key,
+        timeframe=timeframe,
+        version=version,
+        rows=rows,
+        expected_checksum=expected_checksum,
+    )
 
 
 def latest_dataset(db: Session, instrument_id: str) -> models.SimDataset | None:
