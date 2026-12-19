@@ -1,6 +1,13 @@
 # TradeLens SSO to Simulator — Staging Plan
 
-**Status:** Draft for staging verification. No end-to-end SSO run on deployed hosts has happened yet.
+**Status:** Verified on staging on 2026-12-19. The full sign-in and the remaining failure checks
+passed with the staging test user (`staging-test@tradelens.example`, TradeLens user id 2).
+Final state after the rollback drill: both SSO flags are off (`SIMULATOR_SSO=0` on TradeLens staging
+and `SIM_SSO_ENABLED=0` on the simulator), and the test user's simulator sessions are revoked.
+
+Key note: the staging simulator already had an `SIM_SSO_PUBLIC_KEY` with no matching private key in
+Render. A new staging Ed25519 key pair was generated and both services were updated on 2026-12-19.
+The key values remain in Render while both flags are off.
 
 ## Goal
 
@@ -30,9 +37,10 @@ Out of scope: roles beyond `trader`, back-channel revocation (not built), real m
 
 Replace before you start:
 
-- `TL_STAGING` = staging TradeLens origin, for example `https://staging.tradelens.example`
-- `SIM_STAGING` = staging simulator origin, for example `https://staging-sim.tradelens.example`
-- `SIM_DB` = staging simulator PostgreSQL URL (separate database, not TradeLens)
+- `TL_STAGING` = `https://tradelens-staging.onrender.com`
+- `SIM_STAGING` = `https://tradelens-simulator-staging.onrender.com`
+- `SIM_DB` = staging simulator PostgreSQL URL (separate database, not TradeLens). The simulator staging
+  service uses the separate `tradelens_simulator_staging` database in the Render Postgres instance.
 
 ## Step 0 — Record the baseline
 
@@ -275,27 +283,30 @@ Then decide whether staging stays off or goes back on. Record the final state.
 
 Fill this table in the staging ticket or a new `docs/` note after the run. Do not mark a row verified without the evidence.
 
+Run: 2026-12-19. TradeLens user id 2. Simulator user id `d3164988-aa10-488c-a377-14110108d5be`.
+Roles: `trader`. Display name: `staging-test`. Result: pass.
+
 | Item | Result | Evidence |
 |---|---|---|
-| Commit SHAs on both hosts | | |
-| Separate simulator database | | |
-| Bridge off by default returns 404 | | |
-| Allow-list and state checks return 400 | | |
-| Signed-out user redirects to `/login.html` | | |
-| Signed-in user completes SSO and lands in the simulator | | |
-| Assertion verified with the real staging key | | |
-| `sim_users` row: provider `tradelens`, subject, active | | |
-| Role is `trader` only | | |
-| Display name mapped from email local part, sanitized, full email absent | | |
-| Nonce row consumed | | |
-| Session cookie: HttpOnly, SameSite=Lax, Secure | | |
-| Repeat sign-in reuses the same user | | |
-| State mismatch rejected with 400 | | |
-| Wrong key rejected with 401 | | |
-| SSO-enabled user has no admin access | | |
-| Logout revokes the simulator session | | |
-| Rollback to flags off works | | |
-| No changes to TradeLens login or database | | |
+| Commit SHAs on both hosts | verified on staging | Both hosts at `7cd3f21`; final flags-off deploys: TradeLens `dep-dcj08vec6qcc739tbj9g` live, simulator `dep-dcj08vek1f9s739ln8n0` live. |
+| Separate simulator database | verified earlier | Simulator staging uses Render Postgres database `tradelens_simulator_staging`; TradeLens staging uses Supabase project `tradelens-staging`. |
+| Bridge off by default returns 404 | verified on staging | Before flags on: TradeLens `/simulator/sso/start` returned `404`; simulator `/api/auth/config` showed `sso_enabled: false`. |
+| Allow-list and state checks return 400 | verified on staging | Bad `return_to` returned `400` (`return_to is not allowed`); short `state` returned `400` (`state is missing or invalid`). |
+| Signed-out user redirects to `/login.html` | verified on staging | Bridge returned `302` to `/login.html` with `Cache-Control: no-store`. |
+| Signed-in user completes SSO and lands in the simulator | verified on staging | Bridge returned `200` with form; simulator callback returned `303` to `/`; simulator root returned `200`. |
+| Assertion verified with the real staging key | verified on staging | Assertion header `alg=EdDSA`, `kid=tradelens-simulator-1`; simulator accepted the assertion and issued a session. |
+| `sim_users` row: provider `tradelens`, subject, active | verified on staging | DB has one row: id `d3164988-aa10-488c-a377-14110108d5be`, provider `tradelens`, external_subject `2`, status `active`, display_name `staging-test`, email NULL, credential_tag `ab042ad389`. |
+| Role is `trader` only | verified on staging | `GET /api/me` returned `roles: [\"trader\"]`. |
+| Display name mapped from email local part, sanitized, full email absent | verified on staging | Assertion `name` is `staging-test`, no `email` claim; `GET /api/me` returned `display_name: staging-test`. |
+| Nonce row consumed | verified on staging | DB row for jti `R8M2lJXqX4oa2LWEmwGDBmsr`: `consumed_at` set to `2026-12-19T04:07:49.707646+00:00`; `expires_at` matched the assertion `exp`. |
+| Session cookie: HttpOnly, SameSite=Lax, Secure | verified on staging | Callback `Set-Cookie` had `HttpOnly`, `Secure` and `SameSite=lax`. |
+| Repeat sign-in reuses the same user | verified on staging | After logout (`/api/me` returned `401`), a fresh SSO sign-in returned the same simulator user id. |
+| State mismatch rejected with 400 | verified on staging | Altered `state` with the correct `sim_sso_state` cookie returned `400` (`SSO state check failed. Start sign-in again.`). No session cookie was set and no nonce row was created. |
+| Wrong key rejected with 401 | verified on staging | Temporary different public key on the simulator made the callback return `401` (`SSO assertion signature is invalid.`). No session cookie, no nonce row, no new session token, and no user change. Original public key was restored and sign-in worked again. |
+| SSO-enabled user has no admin access | verified on staging | `GET /api/admin/datasets` returned `403` (`This action requires the admin role.`). |
+| Logout revokes the simulator session | verified on staging | `POST /api/auth/logout` returned `200`; `GET /api/me` then returned `401`. |
+| Rollback to flags off works | verified on staging | Set both flags to `0`. TradeLens bridge returned `404`; simulator `/api/auth/config` showed `sso_enabled: false`; simulator `/api/auth/sso/start` returned `404`. Existing simulator session still returned `200` before revoke. Revoked 3 unrevoked test-user tokens (`revoked_at=now`), then `/api/me` returned `401`. TradeLens `/login.html` and login returned `200`. Final state: flags off. |
+| No changes to TradeLens login or database | verified for login; database not rechecked | Normal test user login returned `200`; no TradeLens data was changed and DB rows were not rechecked. |
 
 ## Verified vs unverified
 
