@@ -34,16 +34,6 @@ def upgrade() -> None:
         )
         batch_op.add_column(sa.Column("retention_expires_at", sa.DateTime(timezone=True), nullable=True))
 
-    with op.batch_alter_table("sim_sessions") as batch_op:
-        batch_op.add_column(sa.Column("assignment_attempt_id", sa.String(length=36), nullable=True))
-        batch_op.create_foreign_key(
-            "fk_sim_sessions_assignment_attempt",
-            "sim_assignment_attempts",
-            ["assignment_attempt_id"],
-            ["id"],
-            use_alter=True,
-        )
-
     op.create_table(
         "sim_classes",
         sa.Column("id", sa.String(length=36), nullable=False),
@@ -147,9 +137,21 @@ def upgrade() -> None:
     op.create_index("ix_sim_journal_entries_session_id", "sim_journal_entries", ["session_id"])
     op.create_index("ix_sim_journal_entries_user_id", "sim_journal_entries", ["user_id"])
 
+    # Add the sessions link after sim_assignment_attempts exists. PostgreSQL
+    # rejects a foreign key that references a table created later.
+    with op.batch_alter_table("sim_sessions") as batch_op:
+        batch_op.add_column(sa.Column("assignment_attempt_id", sa.String(length=36), nullable=True))
+        batch_op.create_foreign_key(
+            "fk_sim_sessions_assignment_attempt",
+            "sim_assignment_attempts",
+            ["assignment_attempt_id"],
+            ["id"],
+        )
+
 
 def downgrade() -> None:
     with op.batch_alter_table("sim_sessions") as batch_op:
+        batch_op.drop_constraint("fk_sim_sessions_assignment_attempt", type_="foreignkey")
         batch_op.drop_column("assignment_attempt_id")
 
     op.drop_table("sim_journal_entries")
