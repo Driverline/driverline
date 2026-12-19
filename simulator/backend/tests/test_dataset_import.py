@@ -120,6 +120,8 @@ def _import_eurusd(db, version: str = "eurusd-test-v1", **kwargs):
         timeframe="M1",
         version=version,
         source_type="deriv_history",
+        licence_reference="test-licence",
+        retention_classification="permanent_licensed",
         source_label="Test historical export",
         rows=_eurusd_rows(),
         **kwargs,
@@ -146,6 +148,8 @@ def test_csv_import_for_both_pilot_instruments_stores_version_and_checksum(db, t
         timeframe="M1",
         version="deriv-eurusd-2025-01",
         source_type="deriv_history",
+        licence_reference="test-licence",
+        retention_classification="permanent_licensed",
         source_label="Deriv EURUSD M1 export",
     )
     db.commit()
@@ -208,6 +212,8 @@ def test_forex_import_allows_weekend_market_closure_gap(db, tmp_path):
         timeframe="M1",
         version="deriv-eurusd-weekend",
         source_type="deriv_history",
+        licence_reference="test-licence",
+        retention_classification="permanent_licensed",
         source_label="Deriv EURUSD M1 weekend export",
     )
     db.commit()
@@ -235,6 +241,8 @@ def test_forex_import_allows_holiday_closure_gap_from_calendar(db):
         timeframe="M1",
         version="eurusd-christmas-gap",
         source_type="deriv_history",
+        licence_reference="test-licence",
+        retention_classification="permanent_licensed",
         source_label="Calendar holiday gap test",
         rows=_holiday_eurusd_rows(),
     )
@@ -287,6 +295,8 @@ def test_gap_extending_past_holiday_closure_is_rejected(db):
             timeframe="M1",
             version="eurusd-christmas-overrun",
             source_type="deriv_history",
+            licence_reference="test-licence",
+            retention_classification="permanent_licensed",
             source_label="Invalid holiday overrun gap",
             rows=rows,
         )

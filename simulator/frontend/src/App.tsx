@@ -6,6 +6,8 @@ import { loadedDataSummary, sessionDataSummary } from './lib/datasetSource';
 import { Login } from './components/Login';
 import { AdminPanel } from './components/AdminPanel';
 import { ChartPanel } from './components/ChartPanel';
+import { ClassroomPanel } from './components/ClassroomPanel';
+import { JournalPanel } from './components/JournalPanel';
 import { AccountPanel } from './components/AccountPanel';
 import { OrderTicket } from './components/OrderTicket';
 import { BottomPanel } from './components/BottomPanel';
@@ -25,6 +27,7 @@ export default function App() {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [chartTimeframe, setChartTimeframe] = useState('M1');
   const [showAdmin, setShowAdmin] = useState(false);
+  const [showClassroom, setShowClassroom] = useState(false);
   const [booting, setBooting] = useState(true);
   const [starting, setStarting] = useState(false);
   const [clockBusy, setClockBusy] = useState(false);
@@ -379,8 +382,9 @@ export default function App() {
               </small>
               <b>{simTime(session.session.sim_time)}</b>
             </div>
-            <div className="clock-controls">
-              <select
+            {session.session.control_mode !== 'assignment' && (
+              <div className="clock-controls">
+                <select
                 aria-label="Clock speed"
                 value={rate}
                 onChange={(e) => handleClock('set_rate', Number(e.target.value))}
@@ -408,7 +412,11 @@ export default function App() {
               >
                 Finish
               </button>
-            </div>
+              </div>
+            )}
+            {session.session.control_mode === 'assignment' && (
+              <span className="badge badge-muted">Assignment session</span>
+            )}
           </div>
         )}
 
@@ -417,6 +425,9 @@ export default function App() {
             <b>{user.display_name}</b>
             <small>{user.roles.join(' · ') || 'trader'}</small>
           </div>
+          <button className="btn btn-small btn-ghost" onClick={() => setShowClassroom((value) => !value)}>
+            Classroom
+          </button>
           {user.roles.includes('admin') && (
             <button className="btn btn-small btn-ghost" onClick={() => setShowAdmin((value) => !value)}>
               Data admin
@@ -430,6 +441,17 @@ export default function App() {
 
       {showAdmin && user.roles.includes('admin') && (
         <AdminPanel instruments={instruments} onClose={() => setShowAdmin(false)} onImported={handleAdminImported} />
+      )}
+
+      {showClassroom && (
+        <ClassroomPanel
+          user={user}
+          onClose={() => setShowClassroom(false)}
+          onOpenSession={async (id) => {
+            await resumeSession(id);
+            setShowClassroom(false);
+          }}
+        />
       )}
 
       {error && (
@@ -558,6 +580,7 @@ export default function App() {
           <aside className="right-column">
             <AccountPanel state={session} />
             <OrderTicket state={session} onSubmit={handleOrder} />
+            <JournalPanel sessionId={session.session.id} />
             <section className="panel session-summary">
               <div className="panel-heading">
                 <h3>Session</h3>

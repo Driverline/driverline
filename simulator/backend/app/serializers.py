@@ -232,6 +232,8 @@ def session_state(db: Session, session: models.SimSession, user: models.SimUser)
                 "checksum": dataset.checksum,
                 "row_count": dataset.row_count,
                 "tick_count": int(dataset.tick_count or 0),
+                "provider_category": dataset.provider_category,
+                "retention_classification": dataset.retention_classification,
                 "start_time": iso(dataset.start_time),
                 "end_time": iso(dataset.end_time),
             },

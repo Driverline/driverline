@@ -16,6 +16,13 @@ from sqlalchemy.orm import Session
 from . import models
 from .market_calendar import get_instrument_calendar
 from .market_data import TIMEFRAME_SECONDS, candles_checksum
+from .market_data_providers import (
+    default_licence_reference_for_category,
+    default_permitted_usage_for_category,
+    default_retention_for_category,
+    source_type_to_provider_category,
+    validate_dataset_licence_metadata,
+)
 from .object_storage import ObjectStorageError, archive_dataset
 
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -226,6 +233,11 @@ def import_rows(
     source_type: str = "imported",
     source_label: str,
     expected_checksum: str | None = None,
+    provider_category: str | None = None,
+    licence_reference: str | None = None,
+    permitted_usage: str | None = None,
+    retention_classification: str | None = None,
+    retention_expires_at: datetime | None = None,
 ) -> models.SimDataset:
     """Validate and insert an immutable dataset version. The caller commits."""
     instrument = db.scalar(
@@ -283,6 +295,21 @@ def import_rows(
             "Dataset versions are immutable; import a new version instead."
         )
 
+    resolved_category = (provider_category or source_type_to_provider_category(source_type)).strip().lower()
+    resolved_licence = (licence_reference or default_licence_reference_for_category(resolved_category, source_type)).strip()
+    resolved_usage = (permitted_usage or default_permitted_usage_for_category(resolved_category)).strip()
+    resolved_retention = (retention_classification or default_retention_for_category(resolved_category)).strip()
+    try:
+        validate_dataset_licence_metadata(
+            provider_category=resolved_category,
+            source_type=source_type,
+            licence_reference=resolved_licence,
+            permitted_usage=resolved_usage,
+            retention_classification=resolved_retention,
+        )
+    except ValueError as exc:
+        raise DatasetImportError(str(exc)) from exc
+
     tf = TIMEFRAME_SECONDS[timeframe]
     archive_key = f"datasets/{instrument.source_key}/{timeframe}/{version}.csv"
     try:
@@ -301,6 +328,11 @@ def import_rows(
         row_count=len(normalized),
         validation_state="valid",
         storage_uri=storage_uri,
+        provider_category=resolved_category,
+        licence_reference=resolved_licence,
+        permitted_usage=resolved_usage,
+        retention_classification=resolved_retention,
+        retention_expires_at=retention_expires_at,
     )
     db.add(dataset)
     db.flush()
@@ -578,6 +610,11 @@ def import_csv_file(
     source_type: str = "imported",
     source_label: str | None = None,
     expected_checksum: str | None = None,
+    provider_category: str | None = None,
+    licence_reference: str | None = None,
+    permitted_usage: str | None = None,
+    retention_classification: str | None = None,
+    retention_expires_at: datetime | None = None,
 ) -> models.SimDataset:
     csv_path = Path(path)
     rows = read_csv_rows(csv_path)
@@ -591,4 +628,9 @@ def import_csv_file(
         source_type=source_type,
         source_label=label,
         expected_checksum=expected_checksum,
+        provider_category=provider_category,
+        licence_reference=licence_reference,
+        permitted_usage=permitted_usage,
+        retention_classification=retention_classification,
+        retention_expires_at=retention_expires_at,
     )

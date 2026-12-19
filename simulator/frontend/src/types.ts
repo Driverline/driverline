@@ -123,6 +123,7 @@ export interface SessionState {
     name: string;
     status: 'running' | 'paused' | 'finished';
     control_mode: string;
+    assignment_attempt_id?: string | null;
     rate: number;
     sim_time: string;
     start_time: string;
@@ -236,4 +237,114 @@ export interface AdminDatasetImport {
   source_label: string;
   csv_text: string;
   checksum: string | null;
+}
+
+export interface ClassSummary {
+  id: string;
+  name: string;
+  description?: string | null;
+  instructor_user_id?: string;
+  created_at?: string;
+  assignment_count?: number;
+  member_count?: number;
+}
+
+export interface ClassMember {
+  user_id: string;
+  display_name?: string | null;
+  role: string;
+  status: string;
+  joined_at?: string | null;
+}
+
+export interface ClassDetail {
+  class: ClassSummary;
+  members: ClassMember[];
+}
+
+export interface AssignmentSummary {
+  id: string;
+  title: string;
+  description?: string | null;
+  status: string;
+  is_template: boolean;
+  due_at?: string | null;
+  created_at: string;
+  published_at?: string | null;
+}
+
+export interface AssignmentDetail {
+  assignment: {
+    id: string;
+    class_id?: string | null;
+    title: string;
+    description?: string | null;
+    status: string;
+    is_template: boolean;
+    rules: Record<string, unknown>;
+    constraints: Record<string, unknown>;
+    simulation_settings: Record<string, unknown>;
+    grading_policy: Record<string, unknown>;
+    due_at?: string | null;
+    instrument_key?: string | null;
+    dataset_version?: string | null;
+    dataset_id?: string | null;
+  };
+  attempt: {
+    id: string;
+    status: string;
+    session_id?: string | null;
+    automated_score?: number | null;
+    manual_score?: number | null;
+    final_score?: number | null;
+    submitted_at?: string | null;
+  } | null;
+}
+
+export interface SubmissionSummary {
+  attempt_id: string;
+  student_user_id: string;
+  display_name?: string | null;
+  status: string;
+  started_at?: string | null;
+  submitted_at?: string | null;
+  automated_score?: number | null;
+  manual_score?: number | null;
+  final_score?: number | null;
+  feedback?: string | null;
+}
+
+export interface AssignmentReport {
+  assignment_id: string;
+  title: string;
+  status: string;
+  participants: number;
+  submitted: number;
+  graded: number;
+  average_score?: number | null;
+  min_score?: number | null;
+  max_score?: number | null;
+}
+
+export interface JournalEntry {
+  id: string;
+  entry_type: string;
+  content: string;
+  created_at: string;
+}
+
+export interface InstructorDashboard {
+  classes: { id: string; name: string; assignment_count: number; member_count: number }[];
+}
+
+export interface StudentDashboard {
+  classes: { id: string; name: string }[];
+  assignments: {
+    id: string;
+    title: string;
+    status: string;
+    due_at?: string | null;
+    attempt_status: string;
+    final_score?: number | null;
+  }[];
 }

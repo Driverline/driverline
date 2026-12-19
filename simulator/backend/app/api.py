@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import secrets
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import auth, models
@@ -87,6 +88,10 @@ class AdminDatasetImportRequest(BaseModel):
     source_label: str
     csv_text: str
     checksum: str | None = None
+    provider_category: str | None = None
+    licence_reference: str | None = None
+    permitted_usage: str | None = None
+    retention_classification: str | None = None
 
 
 class AdminTickImportRequest(BaseModel):
@@ -95,6 +100,50 @@ class AdminTickImportRequest(BaseModel):
     version: str
     csv_text: str
     checksum: str | None = None
+
+
+class CreateClassRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class AddClassMemberRequest(BaseModel):
+    user_id: str | None = None
+    email: str | None = None
+    role: str = "student"
+
+
+class CreateAssignmentRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=4000)
+    instrument_key: str = "eurusd"
+    version: str | None = None
+    rules: dict[str, Any] = Field(default_factory=dict)
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    simulation_settings: dict[str, Any] = Field(default_factory=dict)
+    grading_policy: dict[str, Any] = Field(default_factory=dict)
+    due_at: str | None = None
+    is_template: bool = False
+
+
+class UpdateAssignmentRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=160)
+    description: str | None = Field(default=None, max_length=4000)
+    rules: dict[str, Any] | None = None
+    constraints: dict[str, Any] | None = None
+    simulation_settings: dict[str, Any] | None = None
+    grading_policy: dict[str, Any] | None = None
+    due_at: str | None = None
+
+
+class ManualGradeRequest(BaseModel):
+    manual_score: float
+    feedback: str | None = Field(default=None, max_length=4000)
+
+
+class JournalEntryRequest(BaseModel):
+    entry_type: str = "note"
+    content: str = Field(min_length=1, max_length=8000)
 
 
 def _session_for(db: Session, session_id: str, user: models.SimUser) -> models.SimSession:
@@ -140,6 +189,10 @@ def auth_config(db: Session = Depends(get_db)) -> dict:
                 "version": dataset.version,
                 "source_type": dataset.source_type,
                 "source_label": dataset.source_label,
+                "provider_category": dataset.provider_category,
+                "licence_reference": dataset.licence_reference,
+                "permitted_usage": dataset.permitted_usage,
+                "retention_classification": dataset.retention_classification,
             }
         )
     return {
@@ -452,6 +505,8 @@ def clock_command(
     _: None = Depends(auth.require_csrf),
 ) -> dict:
     session = _session_for(db, session_id, user)
+    if session.control_mode == "assignment" and not _is_instructor_or_admin(db, user):
+        raise HTTPException(status_code=403, detail="Students cannot control the simulation clock for an assignment.")
     try:
         event = command_clock(
             db,
@@ -490,6 +545,10 @@ def create_order(
 ) -> dict:
     session = _session_for(db, session_id, user)
     account = _account_for(db, session.id)
+    if session.assignment_attempt_id:
+        attempt = db.get(models.SimAssignmentAttempt, session.assignment_attempt_id)
+        if attempt is not None and attempt.status in {"submitted", "graded"}:
+            raise HTTPException(status_code=409, detail="This assignment attempt has been submitted and is read-only.")
     advance_session(db, session)
     try:
         order, created = place_order(
@@ -657,6 +716,10 @@ def admin_list_datasets(
                 "version": dataset.version,
                 "source_type": dataset.source_type,
                 "source_label": dataset.source_label,
+                "provider_category": dataset.provider_category,
+                "licence_reference": dataset.licence_reference,
+                "permitted_usage": dataset.permitted_usage,
+                "retention_classification": dataset.retention_classification,
                 "checksum": dataset.checksum,
                 "row_count": dataset.row_count,
                 "tick_count": int(dataset.tick_count or 0),
@@ -690,6 +753,10 @@ def admin_import_dataset(
             source_type=payload.source_type,
             source_label=payload.source_label,
             expected_checksum=payload.checksum,
+            provider_category=payload.provider_category,
+            licence_reference=payload.licence_reference,
+            permitted_usage=payload.permitted_usage,
+            retention_classification=payload.retention_classification,
         )
     except DatasetImportError as exc:
         db.rollback()
@@ -785,3 +852,860 @@ def admin_import_ticks(
             "end_time": iso(dataset.end_time),
         }
     }
+
+
+def _is_instructor_or_admin(db: Session, user: models.SimUser) -> bool:
+    return any(role in {"instructor", "admin"} for role in auth.user_roles(db, user.id))
+
+
+def _class_for(db: Session, class_id: str) -> models.SimClassroom:
+    classroom = db.get(models.SimClassroom, class_id)
+    if classroom is None:
+        raise HTTPException(status_code=404, detail="Class not found.")
+    return classroom
+
+
+def _assignment_for(db: Session, assignment_id: str) -> models.SimAssignment:
+    assignment = db.get(models.SimAssignment, assignment_id)
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Assignment not found.")
+    return assignment
+
+
+def _can_manage_class(db: Session, user: models.SimUser, classroom: models.SimClassroom) -> bool:
+    if "admin" in auth.user_roles(db, user.id):
+        return True
+    return classroom.instructor_user_id == user.id
+
+
+def _can_manage_assignment(db: Session, user: models.SimUser, assignment: models.SimAssignment) -> bool:
+    if "admin" in auth.user_roles(db, user.id):
+        return True
+    if assignment.created_by == user.id:
+        return True
+    if assignment.class_id:
+        classroom = db.get(models.SimClassroom, assignment.class_id)
+        if classroom is not None and classroom.instructor_user_id == user.id:
+            return True
+    return False
+
+
+def _grade_attempt(db: Session, attempt: models.SimAssignmentAttempt) -> None:
+    session = db.get(models.SimSession, attempt.session_id) if attempt.session_id else None
+    total_pnl = 0.0
+    trade_count = 0
+    winning_trades = 0
+    risk_violations = 0
+    if session is not None:
+        deals = list(db.scalars(select(models.SimDeal).where(models.SimDeal.session_id == session.id)))
+        for deal in deals:
+            if deal.deal_type in {"buy", "sell", "close"}:
+                trade_count += 1
+            if deal.realized_pnl > 0:
+                winning_trades += 1
+            total_pnl += deal.realized_pnl
+        risk_violations = int(
+            db.scalar(select(func.count()).select_from(models.SimRiskEvent).where(models.SimRiskEvent.session_id == session.id))
+            or 0
+        )
+    attempt.automated_score = round(total_pnl, 2)
+    attempt.grading_version = "phase2-v1"
+    attempt.auto_graded_at = utcnow()
+    if attempt.final_score is None:
+        attempt.final_score = attempt.automated_score
+    attempt.feedback = (
+        f"Automated grade: realized PnL {total_pnl:.2f}, trades {trade_count}, "
+        f"winning trades {winning_trades}, risk events {risk_violations}."
+    )
+
+
+@router.post("/api/classes")
+def create_class(
+    payload: CreateClassRequest,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    if not _is_instructor_or_admin(db, user):
+        raise HTTPException(status_code=403, detail="Instructor or admin role required.")
+    classroom = models.SimClassroom(
+        name=payload.name.strip(),
+        description=payload.description,
+        instructor_user_id=user.id,
+    )
+    db.add(classroom)
+    db.flush()
+    db.add(
+        models.SimClassMember(
+            class_id=classroom.id,
+            user_id=user.id,
+            role="instructor",
+            status="active",
+            invited_by=user.id,
+            joined_at=utcnow(),
+        )
+    )
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="class.created",
+            entity_type="sim_class",
+            entity_id=classroom.id,
+            meta={"name": classroom.name},
+        )
+    )
+    db.commit()
+    return {"class": {"id": classroom.id, "name": classroom.name, "description": classroom.description}}
+
+
+@router.get("/api/classes")
+def list_classes(
+    user: models.SimUser = Depends(auth.current_user), db: Session = Depends(get_db)
+) -> list[dict]:
+    if "admin" in auth.user_roles(db, user.id):
+        rows = list(db.scalars(select(models.SimClassroom).order_by(models.SimClassroom.created_at.desc())))
+    else:
+        member_class_ids = list(
+            db.scalars(
+                select(models.SimClassMember.class_id).where(
+                    models.SimClassMember.user_id == user.id, models.SimClassMember.status == "active"
+                )
+            )
+        )
+        rows = list(
+            db.scalars(
+                select(models.SimClassroom)
+                .where(models.SimClassroom.id.in_(member_class_ids))
+                .order_by(models.SimClassroom.created_at.desc())
+            )
+        )
+    out = []
+    for classroom in rows:
+        out.append(
+            {
+                "id": classroom.id,
+                "name": classroom.name,
+                "description": classroom.description,
+                "instructor_user_id": classroom.instructor_user_id,
+                "created_at": iso(classroom.created_at),
+            }
+        )
+    return out
+
+
+@router.get("/api/classes/{class_id}")
+def get_class(
+    class_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    classroom = _class_for(db, class_id)
+    members = list(
+        db.scalars(select(models.SimClassMember).where(models.SimClassMember.class_id == class_id))
+    )
+    member_rows = []
+    for member in members:
+        member_user = db.get(models.SimUser, member.user_id)
+        member_rows.append(
+            {
+                "user_id": member.user_id,
+                "display_name": member_user.display_name if member_user else None,
+                "role": member.role,
+                "status": member.status,
+                "joined_at": iso(member.joined_at) if member.joined_at else None,
+            }
+        )
+    return {
+        "class": {
+            "id": classroom.id,
+            "name": classroom.name,
+            "description": classroom.description,
+            "instructor_user_id": classroom.instructor_user_id,
+            "created_at": iso(classroom.created_at),
+        },
+        "members": member_rows,
+    }
+
+
+@router.post("/api/classes/{class_id}/members")
+def add_class_member(
+    class_id: str,
+    payload: AddClassMemberRequest,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    classroom = _class_for(db, class_id)
+    if not _can_manage_class(db, user, classroom):
+        raise HTTPException(status_code=403, detail="Only the class instructor or an admin can add members.")
+    target = None
+    if payload.user_id:
+        target = db.get(models.SimUser, payload.user_id)
+    elif payload.email:
+        target = db.scalar(select(models.SimUser).where(models.SimUser.email == payload.email))
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if payload.role not in {"student", "instructor", "assistant"}:
+        raise HTTPException(status_code=422, detail="Invalid class role.")
+    existing = db.scalar(
+        select(models.SimClassMember).where(
+            models.SimClassMember.class_id == class_id, models.SimClassMember.user_id == target.id
+        )
+    )
+    if existing is not None:
+        existing.role = payload.role
+        existing.status = "active"
+        existing.joined_at = existing.joined_at or utcnow()
+        db.commit()
+        return {"ok": True, "user_id": target.id, "status": existing.status}
+    member = models.SimClassMember(
+        class_id=class_id,
+        user_id=target.id,
+        role=payload.role,
+        status="active",
+        invited_by=user.id,
+        joined_at=utcnow(),
+    )
+    db.add(member)
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="class.member_added",
+            entity_type="sim_class",
+            entity_id=class_id,
+            meta={"user_id": target.id, "role": payload.role},
+        )
+    )
+    db.commit()
+    return {"ok": True, "user_id": target.id, "status": "active"}
+
+
+@router.delete("/api/classes/{class_id}/members/{user_id}")
+def remove_class_member(
+    class_id: str,
+    user_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    classroom = _class_for(db, class_id)
+    if not _can_manage_class(db, user, classroom):
+        raise HTTPException(status_code=403, detail="Only the class instructor or an admin can remove members.")
+    member = db.scalar(
+        select(models.SimClassMember).where(
+            models.SimClassMember.class_id == class_id, models.SimClassMember.user_id == user_id
+        )
+    )
+    if member is None:
+        raise HTTPException(status_code=404, detail="Member not found.")
+    member.status = "removed"
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/api/classes/{class_id}/assignments")
+def create_assignment(
+    class_id: str,
+    payload: CreateAssignmentRequest,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    classroom = _class_for(db, class_id)
+    if not _can_manage_class(db, user, classroom):
+        raise HTTPException(status_code=403, detail="Only the class instructor or an admin can create assignments.")
+    instrument = db.scalar(
+        select(models.SimInstrument).where(
+            models.SimInstrument.source_key == payload.instrument_key, models.SimInstrument.active.is_(True)
+        )
+    )
+    if instrument is None or not instrument.tradable:
+        raise HTTPException(status_code=404, detail="Pilot instrument not found or not tradable.")
+    if payload.version:
+        dataset = db.scalar(
+            select(models.SimDataset).where(
+                models.SimDataset.instrument_id == instrument.id,
+                models.SimDataset.version == payload.version,
+                models.SimDataset.validation_state == "valid",
+            )
+        )
+        if dataset is None:
+            raise HTTPException(status_code=404, detail="Dataset version not found.")
+    else:
+        dataset = latest_dataset(db, instrument.id)
+        if dataset is None:
+            raise HTTPException(status_code=409, detail="No validated dataset is loaded for this instrument.")
+    due_at = None
+    if payload.due_at:
+        try:
+            due_at = datetime.fromisoformat(payload.due_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid due_at timestamp.") from exc
+    assignment = models.SimAssignment(
+        class_id=class_id,
+        title=payload.title.strip(),
+        description=payload.description,
+        created_by=user.id,
+        status="draft",
+        is_template=payload.is_template,
+        instrument_id=instrument.id,
+        dataset_id=dataset.id,
+        rules=payload.rules,
+        constraints=payload.constraints,
+        simulation_settings=payload.simulation_settings,
+        grading_policy=payload.grading_policy,
+        due_at=due_at,
+    )
+    db.add(assignment)
+    db.flush()
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="assignment.created",
+            entity_type="sim_assignment",
+            entity_id=assignment.id,
+            meta={"class_id": class_id, "dataset_id": dataset.id, "instrument_key": instrument.source_key},
+        )
+    )
+    db.commit()
+    return {"assignment": {"id": assignment.id, "title": assignment.title, "status": assignment.status}}
+
+
+@router.get("/api/classes/{class_id}/assignments")
+def list_class_assignments(
+    class_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    _class_for(db, class_id)
+    query = select(models.SimAssignment).where(models.SimAssignment.class_id == class_id)
+    if not _is_instructor_or_admin(db, user):
+        query = query.where(models.SimAssignment.status != "draft")
+    rows = list(db.scalars(query.order_by(models.SimAssignment.created_at.desc())))
+    out = []
+    for assignment in rows:
+        out.append(
+            {
+                "id": assignment.id,
+                "title": assignment.title,
+                "description": assignment.description,
+                "status": assignment.status,
+                "is_template": assignment.is_template,
+                "due_at": iso(assignment.due_at) if assignment.due_at else None,
+                "created_at": iso(assignment.created_at),
+                "published_at": iso(assignment.published_at) if assignment.published_at else None,
+            }
+        )
+    return out
+
+
+@router.get("/api/assignments/{assignment_id}")
+def get_assignment(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if assignment.status == "draft" and not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=404, detail="Assignment not found.")
+    instrument = db.get(models.SimInstrument, assignment.instrument_id) if assignment.instrument_id else None
+    dataset = db.get(models.SimDataset, assignment.dataset_id) if assignment.dataset_id else None
+    attempt = db.scalar(
+        select(models.SimAssignmentAttempt).where(
+            models.SimAssignmentAttempt.assignment_id == assignment_id,
+            models.SimAssignmentAttempt.student_user_id == user.id,
+        )
+    )
+    return {
+        "assignment": {
+            "id": assignment.id,
+            "class_id": assignment.class_id,
+            "title": assignment.title,
+            "description": assignment.description,
+            "status": assignment.status,
+            "is_template": assignment.is_template,
+            "rules": assignment.rules,
+            "constraints": assignment.constraints,
+            "simulation_settings": assignment.simulation_settings,
+            "grading_policy": assignment.grading_policy,
+            "due_at": iso(assignment.due_at) if assignment.due_at else None,
+            "instrument_key": instrument.source_key if instrument else None,
+            "dataset_version": dataset.version if dataset else None,
+            "dataset_id": dataset.id if dataset else None,
+        },
+        "attempt": (
+            {
+                "id": attempt.id,
+                "status": attempt.status,
+                "session_id": attempt.session_id,
+                "automated_score": attempt.automated_score,
+                "manual_score": attempt.manual_score,
+                "final_score": attempt.final_score,
+                "submitted_at": iso(attempt.submitted_at) if attempt.submitted_at else None,
+            }
+            if attempt
+            else None
+        ),
+    }
+
+
+@router.patch("/api/assignments/{assignment_id}")
+def update_assignment(
+    assignment_id: str,
+    payload: UpdateAssignmentRequest,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=403, detail="Only the assignment owner or an admin can edit it.")
+    if assignment.status != "draft":
+        raise HTTPException(status_code=409, detail="Published or closed assignments cannot be edited.")
+    if payload.title is not None:
+        assignment.title = payload.title.strip()
+    if payload.description is not None:
+        assignment.description = payload.description
+    if payload.rules is not None:
+        assignment.rules = payload.rules
+    if payload.constraints is not None:
+        assignment.constraints = payload.constraints
+    if payload.simulation_settings is not None:
+        assignment.simulation_settings = payload.simulation_settings
+    if payload.grading_policy is not None:
+        assignment.grading_policy = payload.grading_policy
+    if payload.due_at is not None:
+        if payload.due_at == "":
+            assignment.due_at = None
+        else:
+            try:
+                assignment.due_at = datetime.fromisoformat(payload.due_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid due_at timestamp.") from exc
+    db.commit()
+    return {"ok": True, "assignment_id": assignment.id}
+
+
+@router.post("/api/assignments/{assignment_id}/publish")
+def publish_assignment(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=403, detail="Only the assignment owner or an admin can publish it.")
+    if assignment.status != "draft":
+        raise HTTPException(status_code=409, detail="Only draft assignments can be published.")
+    assignment.status = "published"
+    assignment.published_at = utcnow()
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="assignment.published",
+            entity_type="sim_assignment",
+            entity_id=assignment.id,
+            meta={},
+        )
+    )
+    db.commit()
+    return {"ok": True, "status": assignment.status}
+
+
+@router.post("/api/assignments/{assignment_id}/close")
+def close_assignment(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=403, detail="Only the assignment owner or an admin can close it.")
+    assignment.status = "closed"
+    assignment.closed_at = utcnow()
+    db.commit()
+    return {"ok": True, "status": assignment.status}
+
+
+@router.post("/api/assignments/{assignment_id}/participate")
+def participate_assignment(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if assignment.status != "published":
+        raise HTTPException(status_code=409, detail="This assignment is not open.")
+    if assignment.instrument_id is None or assignment.dataset_id is None:
+        raise HTTPException(status_code=409, detail="Assignment has no locked dataset.")
+    attempt = db.scalar(
+        select(models.SimAssignmentAttempt).where(
+            models.SimAssignmentAttempt.assignment_id == assignment_id,
+            models.SimAssignmentAttempt.student_user_id == user.id,
+        )
+    )
+    if attempt is None:
+        attempt = models.SimAssignmentAttempt(
+            assignment_id=assignment_id,
+            student_user_id=user.id,
+            status="not_started",
+        )
+        db.add(attempt)
+        db.flush()
+    if attempt.session_id:
+        session = db.get(models.SimSession, attempt.session_id)
+        if session is not None:
+            db.commit()
+            state = session_state(db, session, user)
+            db.commit()
+            return {"attempt_id": attempt.id, "session": state}
+    instrument = db.get(models.SimInstrument, assignment.instrument_id)
+    dataset = db.get(models.SimDataset, assignment.dataset_id)
+    settings = get_settings()
+    balance = float(assignment.simulation_settings.get("starting_balance", settings.default_balance))
+    now = utcnow()
+    session = models.SimSession(
+        user_id=user.id,
+        instrument_id=instrument.id,
+        dataset_id=dataset.id,
+        assignment_attempt_id=attempt.id,
+        name=f"{assignment.title} attempt",
+        status="paused",
+        control_mode="assignment",
+        rate=settings.default_rate,
+        base_sim_time=as_utc(dataset.start_time),
+        base_server_time=now,
+        cursor_time=as_utc(dataset.start_time),
+        start_time=as_utc(dataset.start_time),
+        end_time=as_utc(dataset.end_time),
+    )
+    db.add(session)
+    db.flush()
+    account = models.SimAccount(
+        user_id=user.id,
+        session_id=session.id,
+        currency=instrument.quote_currency,
+        initial_balance=balance,
+        balance=balance,
+        high_water_mark=balance,
+        status="active",
+    )
+    db.add(account)
+    db.flush()
+    create_default_rules(db, session.id)
+    snapshot_account(db, session, account)
+    attempt.session_id = session.id
+    attempt.status = "in_progress"
+    attempt.started_at = attempt.started_at or now
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="assignment.participated",
+            entity_type="sim_assignment",
+            entity_id=assignment.id,
+            meta={"attempt_id": attempt.id, "session_id": session.id},
+        )
+    )
+    db.commit()
+    state = session_state(db, session, user)
+    db.commit()
+    return {"attempt_id": attempt.id, "session": state}
+
+
+@router.post("/api/assignments/{assignment_id}/submit")
+def submit_assignment(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    attempt = db.scalar(
+        select(models.SimAssignmentAttempt).where(
+            models.SimAssignmentAttempt.assignment_id == assignment_id,
+            models.SimAssignmentAttempt.student_user_id == user.id,
+        )
+    )
+    if attempt is None or attempt.session_id is None:
+        raise HTTPException(status_code=404, detail="No attempt found for this assignment.")
+    if attempt.status in {"submitted", "graded"}:
+        raise HTTPException(status_code=409, detail="This attempt has already been submitted.")
+    attempt.status = "submitted"
+    attempt.submitted_at = utcnow()
+    _grade_attempt(db, attempt)
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="assignment.submitted",
+            entity_type="sim_assignment",
+            entity_id=assignment.id,
+            meta={"attempt_id": attempt.id, "automated_score": attempt.automated_score},
+        )
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "attempt_id": attempt.id,
+        "automated_score": attempt.automated_score,
+        "final_score": attempt.final_score,
+    }
+
+
+@router.get("/api/assignments/{assignment_id}/submissions")
+def list_submissions(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    assignment = _assignment_for(db, assignment_id)
+    if not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=403, detail="Only the assignment owner or an admin can view submissions.")
+    attempts = list(
+        db.scalars(
+            select(models.SimAssignmentAttempt).where(
+                models.SimAssignmentAttempt.assignment_id == assignment_id
+            )
+        )
+    )
+    out = []
+    for attempt in attempts:
+        student = db.get(models.SimUser, attempt.student_user_id)
+        out.append(
+            {
+                "attempt_id": attempt.id,
+                "student_user_id": attempt.student_user_id,
+                "display_name": student.display_name if student else None,
+                "status": attempt.status,
+                "started_at": iso(attempt.started_at) if attempt.started_at else None,
+                "submitted_at": iso(attempt.submitted_at) if attempt.submitted_at else None,
+                "automated_score": attempt.automated_score,
+                "manual_score": attempt.manual_score,
+                "final_score": attempt.final_score,
+                "feedback": attempt.feedback,
+            }
+        )
+    return out
+
+
+@router.post("/api/assignments/{assignment_id}/attempts/{attempt_id}/grade")
+def manual_grade(
+    assignment_id: str,
+    attempt_id: str,
+    payload: ManualGradeRequest,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=403, detail="Only the assignment owner or an admin can grade submissions.")
+    attempt = db.get(models.SimAssignmentAttempt, attempt_id)
+    if attempt is None or attempt.assignment_id != assignment_id:
+        raise HTTPException(status_code=404, detail="Attempt not found.")
+    if attempt.status not in {"submitted", "graded"}:
+        raise HTTPException(status_code=409, detail="Only submitted attempts can be graded.")
+    attempt.manual_score = payload.manual_score
+    attempt.final_score = payload.manual_score
+    attempt.feedback = payload.feedback or attempt.feedback
+    attempt.manual_graded_by = user.id
+    attempt.manual_graded_at = utcnow()
+    attempt.status = "graded"
+    db.add(
+        models.SimAuditEvent(
+            actor_id=user.id,
+            action="assignment.manually_graded",
+            entity_type="sim_assignment_attempt",
+            entity_id=attempt.id,
+            meta={"manual_score": payload.manual_score},
+        )
+    )
+    db.commit()
+    return {"ok": True, "final_score": attempt.final_score}
+
+
+@router.get("/api/assignments/{assignment_id}/report")
+def assignment_report(
+    assignment_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    assignment = _assignment_for(db, assignment_id)
+    if not _can_manage_assignment(db, user, assignment):
+        raise HTTPException(status_code=403, detail="Only the assignment owner or an admin can view reports.")
+    attempts = list(
+        db.scalars(
+            select(models.SimAssignmentAttempt).where(
+                models.SimAssignmentAttempt.assignment_id == assignment_id
+            )
+        )
+    )
+    submitted = [a for a in attempts if a.status in {"submitted", "graded"}]
+    scores = [a.final_score for a in submitted if a.final_score is not None]
+    return {
+        "assignment_id": assignment.id,
+        "title": assignment.title,
+        "status": assignment.status,
+        "participants": len(attempts),
+        "submitted": len(submitted),
+        "graded": len([a for a in attempts if a.status == "graded"]),
+        "average_score": (sum(scores) / len(scores)) if scores else None,
+        "min_score": min(scores) if scores else None,
+        "max_score": max(scores) if scores else None,
+    }
+
+
+@router.post("/api/sessions/{session_id}/journal")
+def create_journal_entry(
+    session_id: str,
+    payload: JournalEntryRequest,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+    _: None = Depends(auth.require_csrf),
+) -> dict:
+    session = _session_for(db, session_id, user)
+    entry = models.SimJournalEntry(
+        session_id=session.id,
+        user_id=user.id,
+        entry_type=payload.entry_type,
+        content=payload.content,
+    )
+    db.add(entry)
+    db.commit()
+    return {"entry_id": entry.id, "created_at": iso(entry.created_at)}
+
+
+@router.get("/api/sessions/{session_id}/journal")
+def list_journal_entries(
+    session_id: str,
+    user: models.SimUser = Depends(auth.current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    session = _session_for(db, session_id, user)
+    rows = list(
+        db.scalars(
+            select(models.SimJournalEntry)
+            .where(models.SimJournalEntry.session_id == session.id)
+            .order_by(models.SimJournalEntry.created_at.desc())
+        )
+    )
+    return [
+        {
+            "id": row.id,
+            "entry_type": row.entry_type,
+            "content": row.content,
+            "created_at": iso(row.created_at),
+        }
+        for row in rows
+    ]
+
+
+@router.get("/api/instructor/dashboard")
+def instructor_dashboard(
+    user: models.SimUser = Depends(auth.current_user), db: Session = Depends(get_db)
+) -> dict:
+    if not _is_instructor_or_admin(db, user):
+        raise HTTPException(status_code=403, detail="Instructor or admin role required.")
+    if "admin" in auth.user_roles(db, user.id):
+        classes = list(db.scalars(select(models.SimClassroom)))
+    else:
+        classes = list(
+            db.scalars(select(models.SimClassroom).where(models.SimClassroom.instructor_user_id == user.id))
+        )
+    class_rows = []
+    for classroom in classes:
+        assignment_count = int(
+            db.scalar(
+                select(func.count()).select_from(models.SimAssignment).where(
+                    models.SimAssignment.class_id == classroom.id
+                )
+            )
+            or 0
+        )
+        member_count = int(
+            db.scalar(
+                select(func.count()).select_from(models.SimClassMember).where(
+                    models.SimClassMember.class_id == classroom.id,
+                    models.SimClassMember.status == "active",
+                )
+            )
+            or 0
+        )
+        class_rows.append(
+            {
+                "id": classroom.id,
+                "name": classroom.name,
+                "assignment_count": assignment_count,
+                "member_count": member_count,
+            }
+        )
+    return {"classes": class_rows}
+
+
+@router.get("/api/student/dashboard")
+def student_dashboard(
+    user: models.SimUser = Depends(auth.current_user), db: Session = Depends(get_db)
+) -> dict:
+    member_class_ids = list(
+        db.scalars(
+            select(models.SimClassMember.class_id).where(
+                models.SimClassMember.user_id == user.id, models.SimClassMember.status == "active"
+            )
+        )
+    )
+    classes = list(
+        db.scalars(select(models.SimClassroom).where(models.SimClassroom.id.in_(member_class_ids)))
+    )
+    assignments = list(
+        db.scalars(
+            select(models.SimAssignment).where(
+                models.SimAssignment.class_id.in_(member_class_ids),
+                models.SimAssignment.status.in_(["published", "closed"]),
+            )
+        )
+    )
+    attempts = list(
+        db.scalars(
+            select(models.SimAssignmentAttempt).where(
+                models.SimAssignmentAttempt.student_user_id == user.id
+            )
+        )
+    )
+    attempt_by_assignment = {a.assignment_id: a for a in attempts}
+    assignment_rows = []
+    for assignment in assignments:
+        attempt = attempt_by_assignment.get(assignment.id)
+        assignment_rows.append(
+            {
+                "id": assignment.id,
+                "title": assignment.title,
+                "status": assignment.status,
+                "due_at": iso(assignment.due_at) if assignment.due_at else None,
+                "attempt_status": attempt.status if attempt else "not_started",
+                "final_score": attempt.final_score if attempt else None,
+            }
+        )
+    return {
+        "classes": [{"id": c.id, "name": c.name} for c in classes],
+        "assignments": assignment_rows,
+    }
+
+
+@router.get("/api/trader/dashboard")
+def trader_dashboard(
+    user: models.SimUser = Depends(auth.current_user), db: Session = Depends(get_db)
+) -> list[dict]:
+    rows = list(
+        db.scalars(
+            select(models.SimSession)
+            .where(models.SimSession.user_id == user.id)
+            .order_by(models.SimSession.created_at.desc())
+            .limit(30)
+        )
+    )
+    for session in rows:
+        advance_session(db, session)
+    db.commit()
+    return [session_summary(db, s) for s in rows]

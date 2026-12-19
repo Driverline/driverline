@@ -128,6 +128,10 @@ def ensure_sample_datasets(db: Session) -> list[models.SimDataset]:
             row_count=len(rows),
             validation_state="valid",
             storage_uri=None,
+            provider_category="synthetic_fixture",
+            licence_reference="internal-generated-sample",
+            permitted_usage="development_testing",
+            retention_classification="permanent_internal",
         )
         db.add(dataset)
         db.flush()

@@ -108,6 +108,11 @@ class SimDataset(Base):
     storage_uri: Mapped[str | None] = mapped_column(String(512))
     tick_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tick_storage_uri: Mapped[str | None] = mapped_column(String(512))
+    provider_category: Mapped[str] = mapped_column(String(32), nullable=False, default="licensed_historical")
+    licence_reference: Mapped[str] = mapped_column(String(255), nullable=False, default="unspecified")
+    permitted_usage: Mapped[str] = mapped_column(String(64), nullable=False, default="replay_education")
+    retention_classification: Mapped[str] = mapped_column(String(32), nullable=False, default="permanent_licensed")
+    retention_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -138,6 +143,7 @@ class SimSession(Base):
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_users.id"), nullable=False, index=True)
     instrument_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_instruments.id"), nullable=False)
     dataset_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_datasets.id"), nullable=False)
+    assignment_attempt_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sim_assignment_attempts.id", use_alter=True))
     name: Mapped[str] = mapped_column(String(120), nullable=False, default="Practice session")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
     control_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="student")
@@ -307,4 +313,86 @@ class SimAuditEvent(Base):
     entity_type: Mapped[str] = mapped_column(String(48), nullable=False)
     entity_id: Mapped[str] = mapped_column(String(96), nullable=False)
     meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class SimClassroom(Base):
+    __tablename__ = "sim_classes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    instructor_user_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_users.id"), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class SimClassMember(Base):
+    __tablename__ = "sim_class_members"
+    __table_args__ = (UniqueConstraint("class_id", "user_id", name="uq_sim_class_member"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    class_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_classes.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_users.id"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(24), nullable=False, default="student")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    invited_by: Mapped[str | None] = mapped_column(String(36))
+    invited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SimAssignment(Base):
+    __tablename__ = "sim_assignments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    class_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sim_classes.id"), index=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(36), ForeignKey("sim_users.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    is_template: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    template_name: Mapped[str | None] = mapped_column(String(120))
+    instrument_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sim_instruments.id"))
+    dataset_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sim_datasets.id"))
+    rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    constraints: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    simulation_settings: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    grading_policy: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SimAssignmentAttempt(Base):
+    __tablename__ = "sim_assignment_attempts"
+    __table_args__ = (UniqueConstraint("assignment_id", "student_user_id", name="uq_sim_assignment_attempt"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    assignment_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_assignments.id"), nullable=False, index=True)
+    student_user_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_users.id"), nullable=False, index=True)
+    session_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sim_sessions.id"))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="not_started")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    automated_score: Mapped[float | None] = mapped_column(Float)
+    manual_score: Mapped[float | None] = mapped_column(Float)
+    final_score: Mapped[float | None] = mapped_column(Float)
+    auto_graded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    manual_graded_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sim_users.id"))
+    manual_graded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    feedback: Mapped[str | None] = mapped_column(Text)
+    grading_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class SimJournalEntry(Base):
+    __tablename__ = "sim_journal_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    session_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_sessions.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("sim_users.id"), nullable=False, index=True)
+    entry_type: Mapped[str] = mapped_column(String(24), nullable=False, default="note")
+    content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

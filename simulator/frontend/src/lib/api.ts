@@ -1,11 +1,20 @@
 import type {
   AdminDataset,
   AdminDatasetImport,
+  AssignmentDetail,
+  AssignmentReport,
+  AssignmentSummary,
   AuthConfig,
   CandleResponse,
+  ClassDetail,
+  ClassSummary,
+  InstructorDashboard,
   Instrument,
+  JournalEntry,
   SessionState,
   SessionSummary,
+  StudentDashboard,
+  SubmissionSummary,
   User,
 } from '../types';
 
@@ -91,4 +100,85 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  classes: () => request<ClassSummary[]>('/api/classes'),
+  createClass: (payload: { name: string; description?: string | null }) =>
+    request<{ class: { id: string; name: string; description?: string | null } }>('/api/classes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  classDetail: (classId: string) => request<ClassDetail>(`/api/classes/${classId}`),
+  addClassMember: (classId: string, payload: { user_id?: string | null; email?: string | null; role?: string }) =>
+    request<{ ok: boolean; user_id: string; status: string }>(`/api/classes/${classId}/members`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  removeClassMember: (classId: string, userId: string) =>
+    request<{ ok: boolean }>(`/api/classes/${classId}/members/${userId}`, { method: 'DELETE' }),
+  classAssignments: (classId: string) => request<AssignmentSummary[]>(`/api/classes/${classId}/assignments`),
+  createAssignment: (
+    classId: string,
+    payload: {
+      title: string;
+      description?: string | null;
+      instrument_key?: string;
+      version?: string | null;
+      rules?: Record<string, unknown>;
+      constraints?: Record<string, unknown>;
+      simulation_settings?: Record<string, unknown>;
+      grading_policy?: Record<string, unknown>;
+      due_at?: string | null;
+      is_template?: boolean;
+    },
+  ) =>
+    request<{ assignment: { id: string; title: string; status: string } }>(`/api/classes/${classId}/assignments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  assignment: (assignmentId: string) => request<AssignmentDetail>(`/api/assignments/${assignmentId}`),
+  updateAssignment: (
+    assignmentId: string,
+    payload: {
+      title?: string | null;
+      description?: string | null;
+      rules?: Record<string, unknown> | null;
+      constraints?: Record<string, unknown> | null;
+      simulation_settings?: Record<string, unknown> | null;
+      grading_policy?: Record<string, unknown> | null;
+      due_at?: string | null;
+    },
+  ) =>
+    request<{ ok: boolean; assignment_id: string }>(`/api/assignments/${assignmentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  publishAssignment: (assignmentId: string) =>
+    request<{ ok: boolean; status: string }>(`/api/assignments/${assignmentId}/publish`, { method: 'POST' }),
+  closeAssignment: (assignmentId: string) =>
+    request<{ ok: boolean; status: string }>(`/api/assignments/${assignmentId}/close`, { method: 'POST' }),
+  participateAssignment: (assignmentId: string) =>
+    request<{ attempt_id: string; session: SessionState }>(`/api/assignments/${assignmentId}/participate`, {
+      method: 'POST',
+    }),
+  submitAssignment: (assignmentId: string) =>
+    request<{ ok: boolean; attempt_id: string; automated_score?: number | null; final_score?: number | null }>(
+      `/api/assignments/${assignmentId}/submit`,
+      { method: 'POST' },
+    ),
+  assignmentSubmissions: (assignmentId: string) =>
+    request<SubmissionSummary[]>(`/api/assignments/${assignmentId}/submissions`),
+  gradeAssignment: (assignmentId: string, attemptId: string, payload: { manual_score: number; feedback?: string | null }) =>
+    request<{ ok: boolean; final_score?: number | null }>(`/api/assignments/${assignmentId}/attempts/${attemptId}/grade`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  assignmentReport: (assignmentId: string) => request<AssignmentReport>(`/api/assignments/${assignmentId}/report`),
+  createJournalEntry: (sessionId: string, payload: { entry_type?: string; content: string }) =>
+    request<{ entry_id: string; created_at: string }>(`/api/sessions/${sessionId}/journal`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  journalEntries: (sessionId: string) => request<JournalEntry[]>(`/api/sessions/${sessionId}/journal`),
+  instructorDashboard: () => request<InstructorDashboard>('/api/instructor/dashboard'),
+  studentDashboard: () => request<StudentDashboard>('/api/student/dashboard'),
+  traderDashboard: () => request<SessionSummary[]>('/api/trader/dashboard'),
 };
