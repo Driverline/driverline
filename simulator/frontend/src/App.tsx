@@ -18,6 +18,10 @@ function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : 'Something went wrong. Try again.';
 }
 
+function isAdminPath(): boolean {
+  return window.location.pathname.replace(/\/+$/, '') === '/admin';
+}
+
 export default function App() {
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -26,7 +30,7 @@ export default function App() {
   const [session, setSession] = useState<SessionState | null>(null);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [chartTimeframe, setChartTimeframe] = useState('M1');
-  const [showAdmin, setShowAdmin] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(isAdminPath);
   const [showClassroom, setShowClassroom] = useState(false);
   const [booting, setBooting] = useState(true);
   const [starting, setStarting] = useState(false);

@@ -5,7 +5,7 @@ import contextlib
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
@@ -75,6 +75,12 @@ async def session_stream(websocket: WebSocket, session_id: str):
 
 frontend_dist = Path(settings.frontend_dist)
 if (frontend_dist / "index.html").exists():
+
+    @app.get("/admin", include_in_schema=False)
+    @app.get("/admin/", include_in_schema=False)
+    def admin_entry():
+        return FileResponse(frontend_dist / "index.html")
+
     app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
 else:
 
