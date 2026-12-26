@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TradeLens Admin: Executive Club</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/auth.js"></script>
+<style>
+.sub{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 14px}
+.sub button{flex:1 1 30%;width:auto;min-width:0;padding:10px 6px;font-size:13px;line-height:1.2}
+.item{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.item:first-of-type{border-top:0}
+.item input,.item select,.item textarea{margin-top:6px}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.btns button{width:auto;padding:8px 14px}
+.small{font-size:13px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
+.copybox{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.copybox input{flex:1 1 200px}
+</style>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main id="root"><span class="mut">Loading...</span></main>
+<script>
+const $=id=>document.getElementById(id);
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function kv(k,v,c){const d=el('div','kv');d.append(el('span','',k),el('span',c||'',v));return d}
+function opt(s,v,t){const o=document.createElement('option');o.value=v;o.textContent=t;s.append(o)}
+function inp(ph,type){const i=document.createElement('input');if(ph)i.placeholder=ph;if(type)i.type=type;return i}
+function area(ph,rows){const a=document.createElement('textarea');a.rows=rows||3;a.placeholder=ph||'';return a}
+function btn(t,cls,fn){const b=el('button',cls||'',t);if(fn)b.onclick=fn;return b}
+async function api(path,method,body){
+  const r=await fetch('/api/admin/execclub'+path,{method:method||'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:('HTTP '+r.status));return d;
+}
+const when=t=>t?new Date(t*1000).toLocaleString(undefined,{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'-';
+const day=t=>t?new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'-';
+const usd=n=>n==null?'-':'$'+Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const ST={active:'win',approved:'warn',applied:'warn',suspended:'loss',rejected:'loss',ended:'mut',expired:'mut',
+  open:'mut',due:'warn',closed:'mut',settled:'win',published:'win',draft:'warn',
+  linked:'win',invalid:'loss',unlinked:'mut',pending:'mut',used:'win',revoked:'loss',
+  accepted:'win',declined:'loss',withdrawn:'mut'};
+const st=s=>el('span',ST[s]||'mut',s||'-');
+const MODE_TXT={off:'Closed to members. Admin setup still works.',admin:'Admin accounts only.',pilot:'Admins, member accounts and invited accounts.',public:'Every signed-in TradeLens account.'};
+const TYPE_TXT={withdrawal:'Withdrawal (lowers the high-water mark)',adjustment:'Adjustment (positive or negative correction)'};
+function ts(v){if(!v)return null;const d=new Date(v);if(isNaN(d))return null;return Math.floor(d.getTime()/1000)}
+function shell(s,box){const card=el('div','card');card.append(el('h2','',s[2]));card.append(box);return card}
+function copyRow(label,value){
+  const w=el('div','copybox');const i=document.createElement('input');i.readOnly=true;i.value=value;i.onfocus=()=>i.select();
+  const b=btn('Copy '+label,'ghost',async()=>{try{await navigator.clipboard.writeText(value);b.textContent='Copied'}catch(e){i.select()}});
+  b.style.cssText='width:auto;padding:6px 12px';w.append(i,b);return w;
+}
+function tierSelect(tiers,value){
+  const s=document.createElement('select');tiers.forEach(t=>opt(s,t.key,t.label+' ('+usd(t.registration_fee_usd)+' fee, '+usd(t.min_equity_usd)+' to '+(t.max_exclusive?'under ':'up to ')+usd(t.max_equity_usd)+', '+t.share_label+')'));
+  if(value)s.value=value;return s;
+}
+const SECTIONS=[
+  ['overview','Mode','Mode and overview',loadOverview],
+  ['invitations','Invitations','Invitations',loadInvitations],
+  ['members','Members','Members: approval, tiers and equity',loadMembers],
+  ['billing','Billing','Registration fees and profit sharing',loadBilling],
+  ['accounts','Accounts','MT5 accounts',loadAccounts],
+  ['events','Events & offers','Events, opportunities and right-of-first-refusal offers',loadEvents]];
+function show(key){
+  const s=SECTIONS.find(x=>x[0]===key)||SECTIONS[0];
+  try{history.replaceState(null,'','#'+s[0])}catch(e){}
+  const root=$('root');root.textContent='';
+  const back=el('p','mut');const a=el('a','','Back to Admin');a.href='/admin.html';back.append(a);
+  const bar=el('div','sub');
+  SECTIONS.forEach(x=>{const b=el('button',x[0]===s[0]?'on':'ghost',x[1]);b.onclick=()=>show(x[0]);bar.append(b)});
+  const box=el('div');root.append(back,bar,shell(s,box));
+  s[3](box).catch(e=>{box.textContent='';box.append(el('div','err',e.message))});
+}
+
+// ---------------------------------------------------------------- overview and mode
+async function loadOverview(box){
+  const d=await api('');box.textContent='';
+  box.append(el('div','mut','The Executive Club mode decides who can see the member pages. Off closes every member path at once; admin APIs keep working for setup.'));
+  box.append(kv('Current mode',d.mode,ST[d.mode]||'mut'));
+  box.append(el('div','mut',MODE_TXT[d.mode]||''));
+  const sel=document.createElement('select');d.modes.forEach(m=>opt(sel,m,m+' - '+MODE_TXT[m]));sel.value=d.mode;
+  const msg=el('div','mut');const save=btn('Save mode','',async()=>{
+    if(sel.value===d.mode){msg.className='mut';msg.textContent='No change.';return}
+    if((sel.value==='public'||sel.value==='pilot')&&!confirm('Open the Executive Club in mode "'+sel.value+'"? '+MODE_TXT[sel.value]))return;
+    if(sel.value==='off'&&!confirm('Close the Executive Club to every member now? Existing memberships and links stay in the database.'))return;
+    try{await api('/mode','POST',{mode:sel.value});await loadOverview(box)}catch(e){msg.className='err';msg.textContent=e.message}
+  });
+  save.style.marginTop='8px';box.append(el('label','','Change mode'),sel,save,msg);
+  box.append(el('h2','','Members by status'));
+  const ms=Object.entries(d.members);if(!ms.length)box.append(el('div','mut','No members or applications yet.'));
+  ms.forEach(([k,v])=>box.append(kv(k,String(v),ST[k]||'mut')));
+  box.append(el('h2','','Invitations by status'));
+  const ivals=Object.entries(d.invitations);if(!ivals.length)box.append(el('div','mut','No invitations yet.'));
+  ivals.forEach(([k,v])=>box.append(kv(k,String(v),ST[k]||'mut')));
+  box.append(el('h2','','Tiers'));
+  d.tiers.forEach(t=>{const i=el('div','item');
+    i.append(el('b','',t.label),kv('Registration fee',usd(t.registration_fee_usd)+' (one time, covers 1 year)'),
+      kv('Approved equity',usd(t.min_equity_usd)+' to '+(t.max_exclusive?'under ':'up to ')+usd(t.max_equity_usd)),
+      kv('Share (member / TradeLens)',t.share_label));box.append(i)});
+  box.append(el('div','mut','No return is guaranteed. Fees are never taken from a signal balance or wallet.'));
+}
+
+// ---------------------------------------------------------------- invitations
+async function loadInvitations(box,created){
+  const d=await api('/invitations');box.textContent='';
+  if(created){const w=el('div','card');w.append(el('div','win','Invitation created for '+(created.target_email||'member')+' ('+created.tier+').'));
+    w.append(kv('Code',created.code),copyRow('link',created.link||''));box.append(w)}
+  box.append(el('div','mut','Invitations are for existing TradeLens accounts only. One code, one use, expires automatically. An administrator makes the final decision on the application.'));
+  const tier=document.createElement('select');['executive','elite','sovereign'].forEach(t=>opt(tier,t,t));
+  const email=inp('Member email (existing TradeLens account)','email');
+  const days=inp('Days until it expires (1 to 90)','number');days.value=14;
+  const note=inp('Note (optional)');
+  const msg=el('div','mut');
+  const go=btn('Create invitation','',async()=>{
+    msg.className='mut';msg.textContent='';
+    try{const r=await api('/invitations','POST',{email:email.value.trim(),tier:tier.value,expires_days:Number(days.value),note:note.value});await loadInvitations(box,r.invitation)}
+    catch(e){msg.className='err';msg.textContent=e.message}
+  });
+  go.style.marginTop='8px';box.append(el('label','','Tier'),tier,el('label','','Email'),email,el('label','','Expires in days'),days,el('label','','Note'),note,go,msg);
+  box.append(el('h2','','All invitations'));
+  if(!d.invitations.length){box.append(el('div','mut','No invitations yet.'));return}
+  d.invitations.forEach(inv=>{
+    const i=el('div','item'),h=el('div','hd');
+    h.append(el('span','mono',inv.code+' · '+inv.tier+' · '+(inv.target_email||'member')),st(inv.status));i.append(h);
+    i.append(kv('Issued by',inv.issuer_type+(inv.issuer_id?' #'+inv.issuer_id:'')),kv('Created',when(inv.created_at)),
+      kv('Expires',when(inv.expires_at)),kv('Used',inv.used_at?when(inv.used_at):'-'),kv('Revoked',inv.revoked_at?when(inv.revoked_at):'-'));
+    if(inv.note)i.append(el('div','mut small','Note: '+inv.note));
+    if(inv.revoked_reason)i.append(el('div','mut small','Revoke reason: '+inv.revoked_reason));
+    if(inv.status==='pending'){
+      i.append(el('div','mut small','Link for the member:'),copyRow('link',inv.link||''));
+      const rv=btn('Revoke','ghost',async()=>{
+        const reason=prompt('Reason for revoking this invitation (kept in the audit log):','');if(reason===null)return;
+        try{await api('/invitations/'+inv.id+'/revoke','POST',{reason});await loadInvitations(box)}catch(e){alert(e.message)}
+      });
+      const b=el('div','btns');b.append(rv);i.append(b);
+    }
+    box.append(i);
+  });
+}
+
+// ---------------------------------------------------------------- members
+async function loadMembers(box,filter){
+  const d=await api('/members');box.textContent='';
+  const tiers=d.tiers;
+  box.append(el('div','mut','An application needs both required agreements. Approve it with a tier and approved equity inside that tier: the server enforces the tier minimum and maximum. The registration fee (offline record) activates the membership for one year.'));
+  const fs=document.createElement('select');['all','applied','approved','active','expired','suspended','rejected','ended'].forEach(v=>opt(fs,v,v==='all'?'All members':v));
+  fs.value=filter||'all';fs.onchange=()=>loadMembers(box,fs.value);box.append(el('label','','Show'),fs);
+  let rows=d.members;if(fs.value!=='all')rows=rows.filter(m=>m.effective_status===fs.value);
+  if(!rows.length){box.append(el('div','mut','No members match.'));return}
+  rows.forEach(m=>{
+    const i=el('div','item');const h=el('div','hd');
+    h.append(el('span','',m.email||('user #'+m.user_id)+' · member #'+m.id),st(m.effective_status));i.append(h);
+    i.append(kv('Tier',m.tier_label||m.tier||'-'),kv('Approved equity',usd(m.approved_equity_usd)),
+      kv('Registration fee',m.fee_paid?('paid '+day(m.fee_paid_at)+', expires '+day(m.fee_expires_at)):'not paid',m.fee_current?'win':''),
+      kv('Applied',when(m.created_at)),kv('Approved',m.approved_at?when(m.approved_at):'-'));
+    if(m.status_note)i.append(el('div','mut small','Note: '+m.status_note));
+    const reload=()=>loadMembers(box,fs.value);
+    const run=async(fn)=>{try{await fn();await reload()}catch(e){alert(e.message)}};
+    const status=m.effective_status;
+    if(status==='applied'){
+      const ts_=tierSelect(tiers,m.tier),eq=inp('Approved equity in US dollars', 'number'),note=inp('Approval note (optional)');
+      ts_.onchange=()=>{const t=tiers.find(x=>x.key===ts_.value);if(t)eq.placeholder='Between '+t.min_equity_usd+' and '+t.max_equity_usd};
+      const ap=btn('Approve application','',()=>run(()=>api('/members/'+m.id+'/approve','POST',{tier:ts_.value,equity_usd:eq.value,note:note.value})));
+      const rj=btn('Reject','ghost',()=>run(()=>api('/members/'+m.id+'/reject','POST',{note:note.value})));
+      i.append(el('label','','Tier'),ts_,el('label','','Approved equity (USD)'),eq,el('label','','Note'),note);
+      const b=el('div','btns');b.append(ap,rj);i.append(b);
+    }else if(['approved','active','suspended'].includes(m.status)){
+      const eq=inp('New approved equity in US dollars','number');const n1=inp('Reason for the equity change (optional)');
+      const bt=el('div','btns');bt.append(btn('Save equity','ghost',()=>run(()=>api('/members/'+m.id+'/equity','POST',{equity_usd:eq.value,note:n1.value}))));
+      i.append(el('label','','Adjust approved equity (stays inside the tier)'),eq,n1,bt);
+      if(m.status==='approved'){
+        const ref=inp('Payment reference (bank transfer, receipt, etc.)');const n2=inp('Note (optional)');
+        const fb=el('div','btns');fb.append(btn('Record registration fee received','',()=>{
+          if(!/^\S.{2,}$/.test(ref.value.trim())){alert('Enter the payment reference (at least 3 characters).');return}
+          if(!confirm('Record the '+usd((tiers.find(t=>t.key===m.tier)||{}).registration_fee_usd)+' registration fee for '+(m.email||'this member')+'? This activates the membership for one year.'))return;
+          run(()=>api('/members/'+m.id+'/fee','POST',{reference:ref.value,note:n2.value}))}));
+        i.append(el('label','','Registration fee paid outside the checkout (offline)'),ref,n2,fb);
+      }
+      const lc=el('div','btns');const note=inp('Reason for the change (optional)');
+      if(m.status==='active')lc.append(btn('Suspend','ghost',()=>run(()=>api('/members/'+m.id+'/suspend','POST',{note:note.value}))));
+      if(m.status==='suspended')lc.append(btn('Reactivate','ghost',()=>run(()=>api('/members/'+m.id+'/reactivate','POST',{note:note.value}))));
+      lc.append(btn('End membership','ghost',()=>{if(!confirm('End the Executive Club membership for '+(m.email||'this member')+'?'))return;run(()=>api('/members/'+m.id+'/end','POST',{note:note.value}))}));
+      i.append(el('label','','Status change note (optional)'),note,lc);
+    }else{
+      i.append(el('div','mut small','No further changes for a '+m.status+' membership.'));
+    }
+    box.append(i);
+  });
+}
+
+// ---------------------------------------------------------------- billing
+async function loadBilling(box){
+  const [b,mem]=await Promise.all([api('/billing'),api('/members')]);
+  box.textContent='';
+  const emails={};mem.members.forEach(m=>emails[m.user_id]=m.email||('user #'+m.user_id));
+  const byMember={};mem.members.forEach(m=>byMember[m.id]=m.email||('member #'+m.id));
+  box.append(el('div','mut','Quarterly fee (Option A) is 15% of approved equity at the start of the quarter, paid upfront. Profit sharing (Option B) charges the TradeLens share of realized net profit above the high-water mark, after earlier losses are recovered. Expiring a quarterly fee period never changes the membership or the MT5 link.'));
+  box.append(kv('TradeLens share due on closed statements',usd(b.due_firm_share_usd),b.due_firm_share_usd?'warn':'mut'));
+  const msg=el('div','mut');
+  const cd=btn('Close due profit-share periods','',async()=>{
+    if(!confirm('Close every profit-share period whose quarter has ended and expire every ended quarterly fee period?'))return;
+    try{const r=await api('/billing/close_due','POST');msg.className='win';msg.textContent='Closed '+r.closed_n+' statement(s). Expired '+r.fee_periods_expired+' quarterly fee period(s).';await loadBilling(box);alert('Closed '+r.closed_n+' statement(s). Expired '+r.fee_periods_expired+' quarterly fee period(s).')}
+    catch(e){msg.className='err';msg.textContent=e.message}
+  });
+  const bt=el('div','btns');bt.append(cd);box.append(bt,msg);
+
+  box.append(el('h2','','Profit-share accounts and adjustments'));
+  const shareAccts=b.accounts.filter(a=>a.billing_mode==='share'&&a.status!=='unlinked');
+  if(!shareAccts.length)box.append(el('div','mut','No account is on profit sharing.'));
+  shareAccts.forEach(a=>{const i=el('div','item');
+    const hd=el('div','hd');hd.append(el('span','',(a.email||emails[a.user_id]||'member')+' · '+(a.label||('account #'+a.ea_account_id))+' ('+(a.login||'-')+')'),st(a.status));
+    i.append(hd,kv('Observed equity',usd(a.observed_equity_usd)),kv('High-water mark',usd(a.hwm_usd)),
+      kv('Total realized net (ledger)',usd(a.total_realized_net_usd)),kv('Linked',when(a.linked_at)));
+    box.append(i)});
+  if(shareAccts.length){
+    const asel=document.createElement('select');shareAccts.forEach(a=>opt(asel,a.id,(a.email||emails[a.user_id]||'member')+' · '+(a.label||('account #'+a.ea_account_id))+' ('+(a.login||'-')+')'));
+    const ksel=document.createElement('select');Object.entries(TYPE_TXT).forEach(([k,t])=>opt(ksel,k,t));
+    const amt=inp('Amount in US dollars','number'),note=inp('Note saying why (required)');const am=el('div','mut');
+    const go=btn('Record ledger entry','',async()=>{
+      if(!confirm('Record this '+ksel.value+' on the selected profit-share account?'))return;
+      try{const r=await api('/ps/adjust','POST',{account_id:Number(asel.value),kind:ksel.value,amount_usd:amt.value,note:note.value});
+        await loadBilling(box);alert('Recorded. Total realized net '+usd(r.total_realized_net_usd)+', high-water mark '+usd(r.hwm_usd)+'.')}
+      catch(e){am.className='err';am.textContent=e.message}
+    });
+    go.style.marginTop='8px';
+    box.append(el('label','','Account'),asel,el('label','','Kind'),ksel,el('label','','Amount (USD)'),amt,el('label','','Note'),note,go,am);
+    box.append(el('div','mut small','A withdrawal is money the member took out of the broker account: it lowers the high-water mark to match, so the next profits start again above the withdrawn amount. An adjustment is a positive or negative realized correction. Paying the TradeLens share is recorded by settling the statement below.'));
+  }
+
+  box.append(el('h2','','Profit-share statements'));
+  if(!b.periods.length)box.append(el('div','mut','No profit-share statements yet.'));
+  b.periods.forEach(p=>{
+    const i=el('div','item');const h=el('div','hd');
+    h.append(el('span','',(byMember[p.member_id]||'')+(p.label?(' · '+p.label):'')+(p.login?(' ('+p.login+')'):'')+' · statement #'+p.id),st(p.status));i.append(h);
+    i.append(kv('Period',day(p.starts_at)+' to '+day(p.ends_at)),kv('Start equity',usd(p.start_equity_usd)),
+      kv('Realized net',usd(p.realized_net_usd)),kv('Eligible profit',usd(p.eligible_profit_usd)),
+      kv('High-water mark',usd(p.hwm_start_usd)+' to '+usd(p.hwm_end_usd)),
+      kv('Split (member / TradeLens)',(p.member_pct!=null?Math.round(p.member_pct*100):'-')+'% / '+(p.firm_pct!=null?Math.round(p.firm_pct*100):'-')+'%'),
+      kv('Member share',usd(p.member_share_usd)),kv('TradeLens share',usd(p.firm_share_usd),p.firm_share_usd?'warn':'mut'));
+    if(p.reference)i.append(kv('Settlement reference',p.reference));
+    if(p.settled_at)i.append(kv('Settled',when(p.settled_at)));
+    if(p.note)i.append(el('div','mut small','Note: '+p.note));
+    const reload=()=>loadBilling(box);
+    if(p.status==='open'){
+      const b2=el('div','btns');b2.append(btn('Close period and produce statement','',async()=>{
+        if(!confirm('Close statement #'+p.id+' for the period '+day(p.starts_at)+' to '+day(p.ends_at)+'? It becomes due for settlement.'))return;
+        try{await api('/billing/periods/'+p.id+'/close','POST');await reload()}catch(e){alert(e.message)}}));i.append(b2);
+    }else if(p.status==='due'){
+      const ref=inp('Settlement reference (payment received)'),note=inp('Note (optional)');
+      const b2=el('div','btns');b2.append(btn('Settle statement','',async()=>{
+        if(!ref.value.trim()){alert('Enter the settlement reference.');return}
+        if(!confirm('Mark statement #'+p.id+' as settled for '+usd(p.firm_share_usd)+' with reference '+ref.value.trim()+'?'))return;
+        try{await api('/billing/periods/'+p.id+'/settle','POST',{reference:ref.value,note:note.value});await reload()}catch(e){alert(e.message)}}));
+      i.append(el('label','','Settlement reference'),ref,el('label','','Note'),note,b2);
+    }
+    box.append(i);
+  });
+
+  box.append(el('h2','','Quarterly fee periods (Option A)'));
+  if(!b.fee_periods.length)box.append(el('div','mut','No quarterly fee periods yet.'));
+  b.fee_periods.forEach(f=>{const i=el('div','item');const h=el('div','hd');
+    h.append(el('span','',(emails[f.user_id]||('user #'+f.user_id))+' · '+day(f.starts_at)+' to '+day(f.ends_at)),st(f.status));
+    i.append(h,kv('Fee',usd(f.fee_usd)),kv('Order',f.order_id!=null?('#'+f.order_id):'offline / none'),kv('Member #',String(f.member_id)));
+    box.append(i)});
+}
+
+// ---------------------------------------------------------------- accounts
+async function loadAccounts(box){
+  const d=await api('/accounts');box.textContent='';
+  box.append(el('div','mut','Only live USD MT5 accounts can be linked. An account is checked from the EA\'s last report. Linking on behalf of a member needs their accepted MT5 authorization.'));
+  const avail=d.available||[];
+  const eligible=avail.filter(a=>a.eligible);
+  if(!eligible.length)box.append(el('div','mut','No live USD account is ready to link. The member must connect MT5 with the Companion EA and report first.'));
+  else{
+    const sel=document.createElement('select');const byId={};
+    eligible.forEach(a=>{byId[a.ea_account_id]=a;opt(sel,a.ea_account_id,(a.email||('member #'+a.member_id))+' · '+a.label+' ('+(a.login||'-')+', USD)')});
+    const lk=btn('Link account','',async()=>{
+      const a=byId[sel.value];if(!a)return;
+      if(!confirm('Link '+a.label+' ('+(a.login||'-')+') of '+(a.email||'this member')+' to their Executive Club membership?'))return;
+      try{await api('/accounts/link','POST',{member_id:a.member_id,ea_account_id:a.ea_account_id});await loadAccounts(box)}catch(e){alert(e.message)}});
+    lk.style.marginTop='8px';box.append(el('label','','Link an eligible MT5 account'),sel,lk);
+  }
+  const blocked=avail.filter(a=>!a.eligible&&!a.linked);
+  if(blocked.length){
+    const det=document.createElement('details');det.append(el('summary','','MT5 connections that cannot be linked ('+blocked.length+')'));
+    blocked.forEach(a=>det.append(el('div','mut small',(a.email||('member #'+a.member_id))+' · '+a.label+' ('+(a.login||'-')+'): '+a.reason)));
+    box.append(det);
+  }
+  box.append(el('h2','','Executive Club accounts'));
+  if(!d.accounts.length){box.append(el('div','mut','No accounts linked yet.'));return}
+  d.accounts.forEach(a=>{
+    const i=el('div','item');const h=el('div','hd');
+    h.append(el('span','',(a.email||'member')+' · '+(a.label||('account #'+a.ea_account_id))+' ('+(a.login||'-')+')'),st(a.status));i.append(h);
+    i.append(kv('Server',a.server||'-'),kv('Currency',a.currency||'-'),kv('Billing option',a.billing_mode||'not chosen'),
+      kv('Linked',when(a.linked_at)),kv('Billing since',a.billing_since?when(a.billing_since):'-'),
+      kv('Last EA report',a.last_report_at?when(a.last_report_at):'-'));
+    if(a.status!=='unlinked'){
+      const ul=btn('Unlink account','ghost',async()=>{
+        if(!confirm('Unlink '+(a.label||'this account')+' from the Executive Club? The MT5 connection itself is not removed; the member can link it again.'))return;
+        try{await api('/accounts/'+a.id+'/unlink','POST');await loadAccounts(box)}catch(e){alert(e.message)}
+      });
+      const b=el('div','btns');b.append(ul);i.append(b);
+    }
+    box.append(i);
+  });
+}
+
+// ---------------------------------------------------------------- events and offers
+async function loadEvents(box){
+  const [d,rd,mem]=await Promise.all([api('/events'),api('/rofr'),api('/members')]);
+  box.textContent='';
+  const emails={};mem.members.forEach(m=>emails[m.id]=m.email||('member #'+m.id));
+  const activeMembers=mem.members.filter(m=>m.status==='active');
+
+  box.append(el('h2','','Create an event or business opportunity'));
+  const title=inp('Title (at least 3 characters)'),kind=document.createElement('select');opt(kind,'event','Event');opt(kind,'opportunity','Business opportunity');
+  const status=document.createElement('select');['draft','published','closed'].forEach(v=>opt(status,v,v));
+  const minTier=document.createElement('select');opt(minTier,'','Any tier');['executive','elite','sovereign'].forEach(t=>opt(minTier,t,t+' and above'));
+  const cap=inp('Capacity (optional)','number'),starts=inp('', 'datetime-local'),ends=inp('', 'datetime-local');
+  const loc=inp('Location (optional)'),desc=area('Description shown to members (optional)',3);
+  const emsg=el('div','mut');
+  const mk=btn('Create event','',async()=>{
+    emsg.className='mut';emsg.textContent='';
+    try{await api('/events','POST',{title:title.value,kind:kind.value,status:status.value,min_tier:minTier.value||null,
+      capacity:cap.value===''?null:Number(cap.value),starts_at:ts(starts.value),ends_at:ts(ends.value),location:loc.value,description:desc.value});
+      await loadEvents(box)}catch(e){emsg.className='err';emsg.textContent=e.message}
+  });
+  mk.style.marginTop='8px';
+  box.append(el('label','','Title'),title,el('label','','Kind'),kind,el('label','','Status'),status,
+    el('label','','Minimum tier'),minTier,el('label','','Capacity'),cap,
+    el('label','','Starts (local time)'),starts,el('label','','Ends (local time)'),ends,
+    el('label','','Location'),loc,el('label','','Description'),desc,mk,emsg);
+
+  box.append(el('h2','','Events and opportunities'));
+  if(!d.events.length)box.append(el('div','mut','No events yet.'));
+  d.events.forEach(ev=>{
+    const i=el('div','item');const h=el('div','hd');
+    h.append(el('span','',ev.title+' · '+ev.kind),st(ev.status));i.append(h);
+    i.append(kv('Audience',ev.min_tier?(ev.min_tier+' and above'):'any tier'),kv('Capacity',ev.capacity!=null?String(ev.capacity):'unlimited'),
+      kv('Starts',ev.starts_at?when(ev.starts_at):'-'),kv('Ends',ev.ends_at?when(ev.ends_at):'-'));
+    if(ev.location)i.append(kv('Location',ev.location));
+    if(ev.description)i.append(el('div','mut small',ev.description));
+    const reload=()=>loadEvents(box);
+    const b=el('div','btns');
+    ['draft','published','closed'].forEach(s=>{if(s!==ev.status)b.append(btn('Set '+s,'ghost',async()=>{
+      try{await api('/events/'+ev.id+'/status','POST',{status:s});await reload()}catch(e){alert(e.message)}}))});
+    i.append(b);
+    const abox=el('div');i.append(abox);
+    const apps=btn('Applications','ghost',async()=>{
+      if(abox.textContent){abox.textContent='';return}
+      abox.textContent='Loading...';
+      try{const r=await api('/events/'+ev.id+'/applications');abox.textContent='';
+        if(!r.applications.length){abox.append(el('div','mut small','No applications yet.'));return}
+        r.applications.forEach(a=>{const row=el('div','item');
+          row.append(kv(a.email||'member',a.status+' · '+(a.created_at?when(a.created_at):''),ST[a.status]||''));
+          if(a.note)row.append(el('div','mut small','Note from member: '+a.note));
+          if(a.status==='applied'){
+            const bt=el('div','btns');
+            bt.append(btn('Approve','',async()=>{if(!confirm('Approve '+(a.email||'this member')+' for "'+ev.title+'"?'))return;
+              try{await api('/events/'+ev.id+'/applications/'+a.id+'/decide','POST',{decision:'approved'});await loadEvents(box)}catch(e){alert(e.message)}}));
+            bt.append(btn('Decline','ghost',async()=>{if(!confirm('Decline '+(a.email||'this member')+' for "'+ev.title+'"?'))return;
+              try{await api('/events/'+ev.id+'/applications/'+a.id+'/decide','POST',{decision:'declined'});await loadEvents(box)}catch(e){alert(e.message)}}));
+            row.append(bt);
+          }
+          abox.append(row)});
+      }catch(e){abox.textContent='';abox.append(el('div','err',e.message))}
+    });
+    const ab=el('div','btns');ab.append(apps);i.append(ab);
+    box.append(i);
+  });
+
+  box.append(el('h2','','Create a right-of-first-refusal offer'));
+  const otitle=inp('Title (at least 3 characters)'),odetail=area('Detail shown to the member (optional)',3);
+  const aud=document.createElement('select');opt(aud,'','By minimum tier');
+  activeMembers.forEach(m=>opt(aud,m.id,'Only '+(m.email||('member #'+m.id))+' ('+m.tier+')'));
+  const omin=document.createElement('select');opt(omin,'','Any tier');['executive','elite','sovereign'].forEach(t=>opt(omin,t,t+' and above'));
+  const oclose=inp('','datetime-local');const omsg=el('div','mut');
+  aud.onchange=()=>{omin.disabled=aud.value!==''};
+  const omk=btn('Create offer','',async()=>{
+    omsg.className='mut';omsg.textContent='';
+    try{await api('/rofr','POST',{title:otitle.value,detail:odetail.value,min_tier:aud.value?null:(omin.value||null),
+      member_id:aud.value||null,closes_at:ts(oclose.value)});await loadEvents(box)}catch(e){omsg.className='err';omsg.textContent=e.message}
+  });
+  omk.style.marginTop='8px';
+  box.append(el('label','','Title'),otitle,el('label','','Detail'),odetail,
+    el('label','','Audience'),aud,el('label','','Minimum tier (when the audience is by tier)'),omin,
+    el('label','','Closes (local time, optional)'),oclose,omk,omsg);
+
+  box.append(el('h2','','ROFR offers'));
+  if(!rd.offers.length)box.append(el('div','mut','No offers yet.'));
+  rd.offers.forEach(o=>{const i=el('div','item');const h=el('div','hd');
+    h.append(el('span','',o.title+(o.member_id?(' · '+(emails[o.member_id]||('member #'+o.member_id))):(' · '+(o.min_tier?o.min_tier+' and above':'any tier')))),st(o.status));
+    i.append(h,kv('Created',when(o.created_at)),kv('Closes',o.closes_at?when(o.closes_at):'-'),kv('Answered',o.decided_at?when(o.decided_at):'-'));
+    if(o.detail)i.append(el('div','mut small',o.detail));
+    box.append(i)});
+}
+
+async function start(){
+  try{await api('');show((location.hash||'').slice(1))}
+  catch(e){$('root').textContent='';$('root').append(el('div','err',e.message),el('p','mut','This page is for admins only.'))}
+}
+window.addEventListener('hashchange',()=>{if($('root').querySelector('.sub'))show((location.hash||'').slice(1))});
+start();
+</script>
+</body>
+</html>

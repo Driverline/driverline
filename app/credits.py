@@ -77,6 +77,22 @@ CATALOG = {
     "wallet250": {"label": "Wallet top-up $250", "usd": 250, "signals": 0, "days": 0, "notify": False, "mt5": False, "wallet": True},
 }
 WALLET_KEYS = tuple(k for k, v in CATALOG.items() if v.get("wallet"))
+# Executive Club products (execclub_billing.py). Kept out of CATALOG so the ordinary shop, the Naira price list and the
+# existing "every product" flows are unchanged. They are still ordinary billing orders: order_create, check_orderable,
+# _price_fields and grant_product understand them, and billing_view never lists them in the shop.
+EC_CATALOG = {
+    "ec_reg_executive": {"label": "Executive Club registration - Executive", "usd": 500, "signals": 0, "days": 0, "notify": False, "mt5": False, "ec": True},
+    "ec_reg_elite": {"label": "Executive Club registration - Elite", "usd": 1000, "signals": 0, "days": 0, "notify": False, "mt5": False, "ec": True},
+    "ec_reg_sovereign": {"label": "Executive Club registration - Sovereign", "usd": 1500, "signals": 0, "days": 0, "notify": False, "mt5": False, "ec": True},
+    "ec_qfee": {"label": "Executive Club quarterly AI fee", "usd": 0, "signals": 0, "days": 0, "notify": False, "mt5": False, "ec": True},
+}
+EC_KEYS = tuple(EC_CATALOG)
+REWARD_EXCLUDED_KEYS = WALLET_KEYS + EC_KEYS
+
+
+def product_info(product: str):
+    """Catalogue entry of an ordinary product or an Executive Club product."""
+    return EC_CATALOG.get(product) or CATALOG.get(product)
 # Free plans given by perks.py. They are not products: they cannot be bought and do not appear in the shop.
 # "partner_notify" is no longer given to anyone new (perks v2); it stays here so the ones already given keep working until they end.
 GRANTS = {
@@ -183,7 +199,12 @@ def grant_product(con, uid: int, product: str, order_id: int, ref: str, admin_id
     that decides this, used by the manual approval in Admin and by automatic crypto fulfilment (nowpay.py).
     Does NOT commit. False means the signals for this order were already credited (the ledger refuses a second
     ("purchase", "order:<id>") row), in which case nothing else is changed either."""
-    p = CATALOG[product]
+    p = CATALOG.get(product) or EC_CATALOG.get(product)
+    if not p:
+        raise HTTPException(422, "Unknown product")
+    if p.get("ec"):                     # Executive Club fee: registration, quarterly AI fee or profit share (execclub_billing.py)
+        from . import execclub_billing
+        return execclub_billing.grant(con, uid, product, order_id, ref, admin_id)
     if p.get("wallet"):                 # a top-up: the money goes to the wallet, once per order (the wallet ledger refuses a second row)
         from . import wallet
         return wallet.credit(con, uid, int(round(p["usd"] * 100)), "topup", f"order:{order_id}", f"{p['label']} ({ref})", admin_id)
@@ -296,6 +317,12 @@ def mt5_can_report(user: dict) -> bool:
     except Exception as e:
         print(f"[copy-plan] connect check failed: {type(e).__name__}", flush=True)
     try:
+        from . import execclub
+        if execclub.can_report(user):            # Executive Club: approved/active member, so the EA can report the live USD account
+            return True
+    except Exception as e:
+        print(f"[execclub] connect check failed: {type(e).__name__}", flush=True)
+    try:
         from . import perks
         return perks.founder_pending(user["id"])
     except Exception:
@@ -303,7 +330,11 @@ def mt5_can_report(user: dict) -> bool:
 
 
 def _price_fields(user: dict, product: str) -> dict:
-    """The price this member pays (partner members pay less for Pro) and, when different, the list price."""
+    """The price this member pays (partner members pay less for Pro) and, when different, the list price.
+    Executive Club fees are always priced here on the server, never from the browser."""
+    if product in EC_CATALOG:
+        from . import execclub_billing
+        return {"usd": float(execclub_billing.price_for(user, product))}
     base = float(CATALOG[product]["usd"])
     try:
         from . import perks
@@ -332,7 +363,7 @@ def _partner_view(user: dict):
 
 # ---------------------------------------------------------------- member API
 def _label(product: str) -> str:
-    return (CATALOG.get(product) or GRANTS.get(product) or {}).get("label", product)
+    return (product_info(product) or GRANTS.get(product) or {}).get("label", product)
 
 
 def _col(r, name):
@@ -383,7 +414,12 @@ def _wallet_view(user: dict):
 
 
 def check_orderable(user: dict, product: str):
-    """Wallet top-ups can only be ordered while the wallet is open to this member. Called by every order creator."""
+    """Wallet top-ups can only be ordered while the wallet is open to this member; Executive Club fees only for an eligible
+    member. Called by every order creator."""
+    if product in EC_CATALOG:
+        from . import execclub_billing
+        execclub_billing.check_orderable(user, product)
+        return
     if (CATALOG.get(product) or {}).get("wallet"):
         from . import wallet
         if not wallet.allowed(user):
@@ -451,13 +487,14 @@ async def public_support(request):
 
 async def order_create(request):
     user = auth.require_user(request)
-    if not billing_on():
-        raise HTTPException(409, "Purchases are not open yet")
     d = await auth._json(request)
     product, method = d.get("product"), d.get("method")
+    ec_product = product in EC_CATALOG
+    if not billing_on() and not ec_product:
+        raise HTTPException(409, "Purchases are not open yet")
     if d.get("accepted") is not True:
         raise HTTPException(422, "Please accept the Terms, Refunds and Support policy to continue")
-    if product not in CATALOG:
+    if product not in CATALOG and not ec_product:
         raise HTTPException(422, "Unknown product")
     check_orderable(user, product)
     if method not in METHODS:
@@ -500,7 +537,7 @@ async def order_paid(request):
         o = con.execute("SELECT product, amount_usd, ref FROM billing_orders WHERE id=?", (oid,)).fetchone()
     if o:
         from . import admin_alerts
-        admin_alerts.payment(user["id"], (CATALOG.get(o["product"]) or {}).get("label", o["product"]), float(o["amount_usd"] or 0), "USDT sent", o["ref"])
+        admin_alerts.payment(user["id"], (product_info(o["product"]) or {}).get("label", o["product"]), float(o["amount_usd"] or 0), "USDT sent", o["ref"])
     return JSONResponse({"ok": True})
 
 
@@ -571,7 +608,7 @@ async def admin_approve(request):
         row = con.execute("SELECT * FROM billing_orders WHERE id=?", (oid,)).fetchone()
         if not row:
             raise HTTPException(404, "Order not found")
-        p = CATALOG.get(row["product"])
+        p = product_info(row["product"])
         if not p:
             raise HTTPException(409, "This order's product no longer exists")
         if row["method"] in PROVIDER_METHODS:  # automatic orders are settled by the payment provider, or resolved in their own panel

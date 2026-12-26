@@ -56,8 +56,18 @@ nav.tabs{display:flex;gap:6px;padding:10px 12px;background:var(--bg);border-bott
 .dltop{position:sticky;top:0;z-index:50;flex:none;background:var(--bg)}
 nav.tabs a{flex:1;min-width:max-content;text-align:center;padding:10px 8px;border:1px solid var(--line);border-radius:10px;color:var(--gold2);text-decoration:none;font-weight:600;font-size:14px;letter-spacing:.03em}
 nav.tabs a.on{background:var(--grad);color:#02122c;border-color:transparent}
+.ecnav{display:flex;gap:6px;margin:0 0 4px;overflow-x:auto}
+.ecnav a{flex:1;min-width:max-content;text-align:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;color:var(--gold2);text-decoration:none;font-weight:600;font-size:13px}
+.ecnav a.on{background:var(--grad);color:#02122c;border-color:transparent}
+.agree{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;overflow-wrap:anywhere}
+.agree:first-of-type{border-top:0;margin-top:0;padding-top:0}
+.agree p{font-size:13px;color:var(--mut);white-space:pre-wrap;margin:6px 0}
+.empty{color:var(--mut);font-size:14px}
 
 .sw{display:flex;align-items:center;gap:10px;margin:12px 0 4px;color:var(--tx);font-size:15px}.sw input{width:auto}
 .tag{display:inline-block;padding:2px 9px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--gold2);margin-right:6px}
 .tag.Low{color:var(--buy);border-color:var(--buy)}.tag.Medium{color:var(--no);border-color:var(--no)}.tag.High{color:var(--sell);border-color:var(--sell)}
 .chips{display:flex;gap:8px;margin:10px 0;overflow-x:auto}.chips button{width:auto;padding:8px 14px;font-size:14px}
+
+.agree .hd{gap:10px}
+.agree .hd span:last-child{white-space:nowrap}

@@ -133,8 +133,18 @@ def public_info(user=None) -> dict:
     if not enabled(user):
         return {"enabled": False}
     r = rate()
-    return {"enabled": True, "label": "Pay with Naira", "pilot": mode() == "admin",
-            "naira": {k: naira_for(credits._price_fields(user, k)["usd"], r) for k in credits.CATALOG}}
+    prices = {k: naira_for(credits._price_fields(user, k)["usd"], r) for k in credits.CATALOG}
+    try:                                       # Executive Club fees are shown only to an eligible member
+        from . import execclub
+        if execclub.allowed(user):
+            for k in credits.EC_CATALOG:
+                try:
+                    prices[k] = naira_for(credits._price_fields(user, k)["usd"], r)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return {"enabled": True, "label": "Pay with Naira", "pilot": mode() == "admin", "naira": prices}
 
 
 # ---------------------------------------------------------------- small helpers
@@ -200,7 +210,7 @@ def order_view(row, extra_balance=None) -> dict:
     reference, the internal reason, the admin who decided, or anybody else's data."""
     out = credits._order_public(row)
     out.update(note=None, txid=None)                               # `note` / `txid` are internal for these orders
-    p = credits.CATALOG.get(row["product"], {})
+    p = credits.product_info(row["product"]) or {}
     st = row["status"]
     out.update(narration=credits._col(row, "narration"), amount_naira=row["pay_amount"], signals=p.get("signals"), days=p.get("days") or 0,
                notify=bool(p.get("notify")), mt5=bool(p.get("mt5")), message=MESSAGES.get(st, ""),
@@ -222,7 +232,7 @@ async def create_order(request):
     product = d.get("product")
     if d.get("accepted") is not True:
         raise HTTPException(422, "Please accept the Terms, Refunds and Support policy to continue")
-    if product not in credits.CATALOG:
+    if product not in credits.CATALOG and product not in credits.EC_CATALOG:
         raise HTTPException(422, "Unknown product")
     credits.check_orderable(user, product)
     if _limited(f"create:{user['id']}", 6, 600):
@@ -331,7 +341,7 @@ def _approve(oid: int, admin_id: int, bank_ref: str, amount: float, note: str, a
         row = con.execute("SELECT * FROM billing_orders WHERE id=? AND method=?", (oid, METHOD)).fetchone()
         if not row:
             raise HTTPException(404, "Order not found")
-        if row["product"] not in credits.CATALOG:
+        if not credits.product_info(row["product"]):
             raise HTTPException(409, "This order's product no longer exists")
         if row["status"] == "approved":                    # a second click, a second admin, a retry: a no-op, never a second credit
             return {"result": "already_approved", "status": "approved"}
@@ -381,7 +391,7 @@ def _approve(oid: int, admin_id: int, bank_ref: str, amount: float, note: str, a
         fresh = credits.grant_product(con, row["user_id"], row["product"], oid, row["ref"], admin_id)
         if not fresh:
             con.execute(claim, args)                       # the credit already exists (grant rolled back the claim): keep it, record the order
-        p = credits.CATALOG[row["product"]]
+        p = credits.product_info(row["product"])
         _event(con, oid, "admin", "approved", "approved", f"bank ref {bank_ref}; received {amount:.2f} of {expected:.2f} NGN" +
                ("; difference accepted" if not exact else "") + (f"; {note}" if note else ""), bank_ref, admin_id=admin_id)
         _event(con, oid, "system", "fulfilled" if fresh else "duplicate_guard", "approved",
@@ -535,7 +545,7 @@ async def admin_view(request):
     rows, total, counts, unmatched = await asyncio.to_thread(_admin_rows, status, q, _day(qp.get("from")), _day(qp.get("to")), limit, offset)
     orders = []
     for r in rows:
-        p = credits.CATALOG.get(r["product"], {})
+        p = credits.product_info(r["product"]) or {}
         orders.append({"id": r["id"], "ref": r["ref"], "narration": r["narration"], "email": r["email"], "product": r["product"],
                        "label": credits._label(r["product"]), "signals": p.get("signals"), "days": p.get("days") or 0,
                        "amount_usd": r["amount_usd"], "expected": r["pay_amount"], "received": r["actually_paid"], "bank_ref": r["txid"],

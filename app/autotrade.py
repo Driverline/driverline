@@ -157,14 +157,22 @@ def _user(uid: int):
     return dict(r) if r and not r["blocked"] else None
 
 
-def allowed(con, user: dict) -> str:
-    """'' when this member may use AutoTrading, otherwise the reason (shown to nobody but the admin)."""
+def allowed(con, user: dict, aid=None) -> str:
+    """'' when this member may use AutoTrading, otherwise the reason (shown to nobody but the admin).
+    An active Executive Club member passes through the Executive Club gate (execclub_mt5.ai_trading_allowed): linked
+    live USD account, active billing option, equity within the tier maximum. aid limits the check to one MT5 account."""
     from . import signal_feed
     if mode(con) == "off":
         return "AutoTrading is switched off"
-    if user["tier"] != "admin" and user["id"] not in testers(con):
+    is_ec = False
+    try:
+        from . import execclub_mt5
+        is_ec = execclub_mt5.ai_trading_allowed(user, con, ea_account_id=aid)
+    except Exception as e:
+        print(f"[execclub] auto gate failed: {type(e).__name__}", flush=True)
+    if user["tier"] != "admin" and user["id"] not in testers(con) and not is_ec:
         return "AutoTrading is not available yet"
-    if not (signal_feed.paid(user) or credits.entitled(user, "mt5")):
+    if not is_ec and not (signal_feed.paid(user) or credits.entitled(user, "mt5")):
         return "AutoTrading is for paid members with MT5 connected"
     return ""
 
@@ -316,10 +324,11 @@ def on_new_signals(ids: list) -> int:
             uid = r["user_id"]
             if not s["enabled"] or s["paused_reason"]:
                 continue
-            if uid not in ok_user:
+            key = (uid, r["account_id"])
+            if key not in ok_user:
                 u = _user(uid)
-                ok_user[uid] = bool(u and not allowed(con, u))
-            if not ok_user[uid]:
+                ok_user[key] = bool(u and not allowed(con, u, r["account_id"]))
+            if not ok_user[key]:
                 continue
             for sig in sigs:
                 if sig["style"] not in s["styles"] or sig["instrument"] not in s["instruments"]:
@@ -397,7 +406,7 @@ def dispatch(con, aid: int):
         return skip("AutoTrading is off for this account")
     if s["paused_reason"]:
         return skip("AutoTrading is paused until you resume it")
-    if not user or allowed(con, user):
+    if not user or allowed(con, user, aid):
         return skip("AutoTrading is not available on your account")
     with closing(F.db()) as fc:
         sig = fc.execute("SELECT * FROM signals WHERE id=?", (job["signal_id"],)).fetchone()
@@ -664,10 +673,10 @@ async def me_settings(request):
         raise HTTPException(422, "Choose at least one signal type and one symbol before switching AutoTrading on")
     now = _now()
     with closing(ea.db()) as con:
-        why = allowed(con, u)
+        a = ea.resolve(con, u["id"], ea._acct_param(request, d), explicit=True)
+        why = allowed(con, u, a["id"])
         if why:
             raise HTTPException(403, why)
-        a = ea.resolve(con, u["id"], ea._acct_param(request, d), explicit=True)
         if enabled or ins:                                    # the symbol rules are enforced here too: the browser is never trusted
             es = equity_status(con, a["id"], now)
             if not es["ok"]:

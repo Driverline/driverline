@@ -255,7 +255,7 @@ string BuildClosed(datetime &newest)
          continue;   // still open (partial close)
       if(!HistorySelectByPosition(pid))
          continue;
-      double   inVol = 0.0, inPx = 0.0, outVol = 0.0, outPx = 0.0, net = 0.0;
+      double   inVol = 0.0, inPx = 0.0, outVol = 0.0, outPx = 0.0, gross = 0.0, comm = 0.0, swapSum = 0.0;
       datetime tOpen = 0, tClose = 0;
       long     dir = -1;
       string   sym = "";
@@ -273,8 +273,9 @@ string BuildClosed(datetime &newest)
          long   en = HistoryDealGetInteger(d, DEAL_ENTRY);
          double v  = HistoryDealGetDouble(d, DEAL_VOLUME);
          double px = HistoryDealGetDouble(d, DEAL_PRICE);
-         net += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP)
-              + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+         gross   += HistoryDealGetDouble(d, DEAL_PROFIT);
+         comm    += HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+         swapSum += HistoryDealGetDouble(d, DEAL_SWAP);
          if(en == DEAL_ENTRY_IN)
          {
             inVol += v;
@@ -314,7 +315,9 @@ string BuildClosed(datetime &newest)
             + ",\"close\":" + DoubleToString(outPx / outVol, dg)
             + ",\"sl\":" + DoubleToString(sl, dg)
             + ",\"tp\":" + DoubleToString(tp, dg)
-            + ",\"profit\":" + DoubleToString(net, 2)
+            + ",\"profit\":" + DoubleToString(gross, 2)
+            + ",\"commission\":" + DoubleToString(comm, 2)
+            + ",\"swap\":" + DoubleToString(swapSum, 2)
             + ",\"opened\":" + (string)(long)tOpen
             + ",\"closed\":" + (string)(long)tClose
             + ",\"reason\":\"" + ReasonName(outReason) + "\"}";
