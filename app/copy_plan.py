@@ -1,7 +1,7 @@
 """Who may use Copy trading, and the Signals / Copy trading switch for Signals Plus members linked to our IB.
 
 Copy trading is available through:
-  * "copy"  Copy Trading plan ($15 / 30 days): MT5 connection + copy trading, no signals, no notifications
+  * "copy"  Copy Trading plan ($37.50 / 30 days): MT5 connection + copy trading, no signals, no notifications
   * "pro"   Signals Pro: signals, notifications, MT5 connection AND copy trading, all at the same time
   * "vault" / "vaultlite"  Signal Vault (90 days) and Signal Vault Lite (30 days): big signal bundles with notifications, MT5 and copy trading
             for the plan's days. Like Pro, signals and copy trading are active together.

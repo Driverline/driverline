@@ -63,7 +63,7 @@ CATALOG = {
     "plus": {"label": "Signals Plus", "usd": 15, "signals": 550, "days": 30, "notify": True, "mt5": False, "copy_ib": True},
     "pro": {"label": "Signals Pro", "usd": 30, "signals": 550, "days": 30, "notify": True, "mt5": True, "copy": True},
     # Copy trading on its own: MT5 connection + copy trading, no signals and no notifications (see copy_plan.py)
-    "copy": {"label": "Copy Trading", "usd": 15, "signals": 0, "days": 30, "notify": False, "mt5": True, "copy": True},
+    "copy": {"label": "Copy Trading", "usd": 37.5, "signals": 0, "days": 30, "notify": False, "mt5": True, "copy": True},
     # Big signal bundles that also include notifications, the MT5 connection and Copy trading for the plan's days. The signals never expire
     # (they are balance); the days do not roll over (copy trading needs a VPS, which is rented per period).
     "vaultlite": {"label": "Signal Vault Lite", "usd": 50, "signals": 2500, "days": 30, "notify": True, "mt5": True, "copy": True},

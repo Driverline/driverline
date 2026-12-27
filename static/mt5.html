@@ -180,7 +180,7 @@ async function loadCopy(sel){
     const P=d.plan||{};
     box.append(kv('Copy trading',d.subscribed?'Active until '+new Date(d.ends_at*1000).toISOString().slice(0,10):(P.swap?'Available instead of signals':'Not active'),d.subscribed?'win':'warn'));
     if(!d.subscribed&&!P.swap){
-      box.append(el('div','mut','Copy trading comes with Signals Pro, or on its own with the Copy Trading plan ($15 for 30 days, MT5 connection included, no signals).'+(P.plus_active&&!P.ib?' Your Signals Plus includes it only when your Deriv account is linked to TradeLens.':'')));
+      box.append(el('div','mut','Copy trading comes with Signals Pro, or on its own with the Copy Trading plan ($37.50 for 30 days, MT5 connection included, no signals).'+(P.plus_active&&!P.ib?' Your Signals Plus includes it only when your Deriv account is linked to TradeLens.':'')));
       const bl=el('a','','See plans in Billing');bl.href='/billing.html';bl.style.cssText='display:block;margin:8px 0;color:var(--gold2)';box.append(bl);return}
     if(P.swap){
       const w=el('div','card');w.style.margin='10px 0';w.append(el('h2','','Signals or Copy trading'),

@@ -6,7 +6,7 @@ on for their MT5 account. Only flagged trades are copied.
 ## Who can use it
 | Plan | Copy trading | Signals / notifications |
 |---|---|---|
-| **Copy Trading** ($15 / 30 days) | yes, MT5 connection included | no |
+| **Copy Trading** ($37.50 / 30 days) | yes, MT5 connection included | no |
 | **Signals Pro** ($30) | yes | yes, at the same time |
 | **Signal Vault** ($100 / 90 days, 5,500 signals) | yes, MT5 + notifications included | yes, at the same time |
 | **Signal Vault Lite** ($50 / 30 days, 2,500 signals) | yes, MT5 + notifications included | yes, at the same time |
