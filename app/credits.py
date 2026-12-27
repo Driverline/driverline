@@ -87,11 +87,34 @@ EC_CATALOG = {
     "ec_qfee": {"label": "Executive Club quarterly AI fee", "usd": 0, "signals": 0, "days": 0, "notify": False, "mt5": False, "ec": True},
 }
 EC_KEYS = tuple(EC_CATALOG)
-REWARD_EXCLUDED_KEYS = WALLET_KEYS + EC_KEYS
+# "Fund Wallet": a wallet top-up for any whole-dollar amount from $25 to $500,000. Not in CATALOG, so the fixed top-up
+# buttons, the Naira price list and the existing shop tests are unchanged. The amount arrives with the order and is
+# checked here on the server.
+CUSTOM_TOPUP = "wallet_custom"
+CUSTOM_TOPUP_MIN = 25
+CUSTOM_TOPUP_MAX = 500000
+CUSTOM_TOPUP_SPEC = {"label": "Wallet top-up", "usd": 0, "signals": 0, "days": 0, "notify": False, "mt5": False,
+                     "wallet": True, "custom": True}
+REWARD_EXCLUDED_KEYS = WALLET_KEYS + EC_KEYS + (CUSTOM_TOPUP,)
+
+
+def custom_topup_usd(value) -> float:
+    """The amount of a Fund Wallet top-up: whole dollars from $25 to $500,000. Raises 422 for anything else."""
+    if isinstance(value, bool) or value is None or value == "":
+        raise HTTPException(422, "Enter the amount you want to add, in whole dollars")
+    try:
+        x = float(str(value).replace(",", "").strip())
+    except ValueError:
+        raise HTTPException(422, "Enter the amount you want to add, in whole dollars")
+    if x != x or x != int(x) or x < CUSTOM_TOPUP_MIN or x > CUSTOM_TOPUP_MAX:
+        raise HTTPException(422, f"Enter a whole dollar amount from ${CUSTOM_TOPUP_MIN:,} to ${CUSTOM_TOPUP_MAX:,}")
+    return float(int(x))
 
 
 def product_info(product: str):
-    """Catalogue entry of an ordinary product or an Executive Club product."""
+    """Catalogue entry of an ordinary product, a Fund Wallet top-up or an Executive Club product."""
+    if product == CUSTOM_TOPUP:
+        return CUSTOM_TOPUP_SPEC
     return EC_CATALOG.get(product) or CATALOG.get(product)
 # Free plans given by perks.py. They are not products: they cannot be bought and do not appear in the shop.
 # "partner_notify" is no longer given to anyone new (perks v2); it stays here so the ones already given keep working until they end.
@@ -199,7 +222,7 @@ def grant_product(con, uid: int, product: str, order_id: int, ref: str, admin_id
     that decides this, used by the manual approval in Admin and by automatic crypto fulfilment (nowpay.py).
     Does NOT commit. False means the signals for this order were already credited (the ledger refuses a second
     ("purchase", "order:<id>") row), in which case nothing else is changed either."""
-    p = CATALOG.get(product) or EC_CATALOG.get(product)
+    p = CATALOG.get(product) or EC_CATALOG.get(product) or (CUSTOM_TOPUP_SPEC if product == CUSTOM_TOPUP else None)
     if not p:
         raise HTTPException(422, "Unknown product")
     if p.get("ec"):                     # Executive Club fee: registration, quarterly AI fee or profit share (execclub_billing.py)
@@ -207,6 +230,14 @@ def grant_product(con, uid: int, product: str, order_id: int, ref: str, admin_id
         return execclub_billing.grant(con, uid, product, order_id, ref, admin_id)
     if p.get("wallet"):                 # a top-up: the money goes to the wallet, once per order (the wallet ledger refuses a second row)
         from . import wallet
+        if p.get("custom"):             # the amount of a Fund Wallet top-up is kept on its order, never taken from the browser here
+            row = con.execute("SELECT amount_usd FROM billing_orders WHERE id=?", (order_id,)).fetchone()
+            if not row:
+                raise HTTPException(409, "This order does not exist")
+            cents = int(round(float(row["amount_usd"] or 0) * 100))
+            if cents < CUSTOM_TOPUP_MIN * 100 or cents > CUSTOM_TOPUP_MAX * 100:
+                raise HTTPException(409, "The top-up amount is out of range")
+            return wallet.credit(con, uid, cents, "topup", f"order:{order_id}", f"{p['label']} ${cents // 100:,} ({ref})", admin_id)
         return wallet.credit(con, uid, int(round(p["usd"] * 100)), "topup", f"order:{order_id}", f"{p['label']} ({ref})", admin_id)
     fresh = _credit(con, uid, p["signals"], "purchase", f"order:{order_id}", f"{p['label']} ({ref})", admin_id)
     if fresh and p["days"]:
@@ -329,9 +360,14 @@ def mt5_can_report(user: dict) -> bool:
         return False
 
 
-def _price_fields(user: dict, product: str) -> dict:
+def _price_fields(user: dict, product: str, amount_usd=None) -> dict:
     """The price this member pays (partner members pay less for Pro) and, when different, the list price.
-    Executive Club fees are always priced here on the server, never from the browser."""
+    Executive Club fees and Fund Wallet amounts are always checked here on the server, never taken from the browser."""
+    if product == CUSTOM_TOPUP:
+        from . import wallet
+        if not wallet.allowed(user):
+            raise HTTPException(409, "The wallet is not open yet")
+        return {"usd": custom_topup_usd(amount_usd)}
     if product in EC_CATALOG:
         from . import execclub_billing
         return {"usd": float(execclub_billing.price_for(user, product))}
@@ -420,7 +456,7 @@ def check_orderable(user: dict, product: str):
         from . import execclub_billing
         execclub_billing.check_orderable(user, product)
         return
-    if (CATALOG.get(product) or {}).get("wallet"):
+    if product == CUSTOM_TOPUP or (CATALOG.get(product) or {}).get("wallet"):
         from . import wallet
         if not wallet.allowed(user):
             raise HTTPException(409, "The wallet is not open yet")
@@ -437,6 +473,12 @@ async def billing_view(request):
         except Exception as e:
             print(f"[perks] sync failed: {type(e).__name__}", flush=True)
     cp = _copy_view(user)                   # also charges the signals used while in copy mode, so the balance below is current
+    try:
+        from . import execclub_billing
+        ec_reg = execclub_billing.registration_options(user)
+    except Exception as e:
+        print(f"[execclub] registration options failed: {type(e).__name__}", flush=True)
+        ec_reg = []
     with closing(db()) as con:
         s = settings(con)
         orders = [_order_public(r) for r in con.execute(
@@ -467,7 +509,7 @@ async def billing_view(request):
     return JSONResponse({
         "enabled": shop, "grandfathered": grandfathered(user), "balance": balance(user["id"]), "welcome": WELCOME,
         "partner": _partner_view(user), "crypto": crypto, "naira": naira,
-        "copy_plan": cp, "wallet": _wallet_view(user),
+        "copy_plan": cp, "wallet": _wallet_view(user), "ec_reg": ec_reg,
         "catalog": [{"key": k, **{f: v[f] for f in ("label", "usd", "signals", "days", "notify", "mt5")},
                      "copy": bool(v.get("copy")), "copy_ib": bool(v.get("copy_ib")) and __import__("app.perks", fromlist=["x"]).grants_on(), **_price_fields(user, k)}
                     for k, v in CATALOG.items() if not v.get("wallet")],
@@ -494,12 +536,12 @@ async def order_create(request):
         raise HTTPException(409, "Purchases are not open yet")
     if d.get("accepted") is not True:
         raise HTTPException(422, "Please accept the Terms, Refunds and Support policy to continue")
-    if product not in CATALOG and not ec_product:
+    if product not in CATALOG and not ec_product and product != CUSTOM_TOPUP:
         raise HTTPException(422, "Unknown product")
     check_orderable(user, product)
     if method not in METHODS:
         raise HTTPException(422, "Choose a payment method")
-    usd, now = _price_fields(user, product)["usd"], _now()
+    usd, now = _price_fields(user, product, d.get("amount_usd"))["usd"], _now()
     with closing(db()) as con:
         s = settings(con)
         con.execute("UPDATE billing_orders SET status='expired' WHERE user_id=? AND status='pending' AND created_at<?",

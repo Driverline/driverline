@@ -573,7 +573,7 @@ async def create_order(request):
     product = d.get("product")
     if d.get("accepted") is not True:
         raise HTTPException(422, "Please accept the Terms, Refunds and Support policy to continue")
-    if product not in credits.CATALOG and product not in credits.EC_CATALOG:
+    if product not in credits.CATALOG and product not in credits.EC_CATALOG and product != credits.CUSTOM_TOPUP:
         raise HTTPException(422, "Unknown product")
     credits.check_orderable(user, product)
     currency = str(d.get("currency") or pay_currency()).lower()
@@ -581,7 +581,8 @@ async def create_order(request):
         raise HTTPException(422, "Choose one of the offered networks")
     if _limited(f"create:{user['id']}", 6, 600):
         raise HTTPException(429, "Too many attempts. Please wait a few minutes.")
-    usd, now, label = credits._price_fields(user, product)["usd"], _now(), credits.product_info(product)["label"]
+    usd, now = credits._price_fields(user, product, d.get("amount_usd"))["usd"], _now()
+    label = (f"Wallet top-up ${int(usd):,}" if product == credits.CUSTOM_TOPUP else credits.product_info(product)["label"])
 
     def _prepare():
         with closing(credits.db()) as con:

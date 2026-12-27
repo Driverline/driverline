@@ -109,7 +109,7 @@ SCHEMA = """
         min_tier TEXT, status TEXT NOT NULL DEFAULT 'open', admin_id INTEGER, note TEXT, created_at BIGINT NOT NULL,
         decided_at BIGINT, closes_at BIGINT)"""
 
-AGREEMENT_VERSION = "2026-12-v1"
+AGREEMENT_VERSION = "2026-12-v2"
 AGREEMENTS = {
     "membership_terms": ("Executive Club membership terms", (
         "TradeLens Executive Club is an invitation-only membership for existing TradeLens account holders. "
@@ -132,14 +132,14 @@ AGREEMENTS = {
         "for that calendar quarter. You keep 100% of profits made while the fee period is active. When the quarter ends, the fee period "
         "simply expires: your membership and your MT5 connection are not ended, removed or changed by that expiry. "
         "To use Option A for a new quarter you pay the fee for that quarter. Fees already paid for a started quarter are not refunded. "
-        "Option A and Option B (profit sharing) cannot both be active on the same account for the same period.")),
+        "Option A and Option B (profit sharing) are mutually exclusive: a member can accept the terms of only one option and cannot switch to the other.")),
     "profit_share": ("Profit sharing (Option B) terms", (
         "Option B charges a share of your realized eligible net profits, settled for each calendar quarter on statements. "
         "Eligible net profit is the sum of closed-trade profit, commission and swap in the period, after recovering all earlier losses "
         "since the high-water mark. No share is charged until the high-water mark is exceeded. The member share by tier is 50% "
         "(Executive), 60% (Elite) or 70% (Sovereign); TradeLens receives the rest. Statements and the ledger are available to you. "
         "You pay the TradeLens share shown on a statement. Fees are never taken from your TradeLens wallet or signal balance. "
-        "Option A and Option B cannot both be active on the same account for the same period. "
+        "Option A and Option B are mutually exclusive: a member can accept the terms of only one option and cannot switch to the other. "
         "No return is guaranteed under either option.")),
     "mt5_authorization": ("MT5 account linking and reporting", (
         "To join the Executive Club and use AI trading billing you link a live MT5 account held with your own broker, in US dollars. "
@@ -364,6 +364,11 @@ def accept_agreement(con, user: dict, kind: str, ip: str = "") -> dict:
     current = {a["kind"]: a for a in current_agreements(con)}
     if kind not in current:
         raise HTTPException(422, "Unknown agreement")
+    if kind in ("fee_billing", "profit_share"):
+        other = "profit_share" if kind == "fee_billing" else "fee_billing"
+        if other in accepted_kinds(con, user["id"]):
+            raise HTTPException(409, "You already accepted the terms of the other billing option. Option A and Option B are "
+                                     "mutually exclusive: a member can accept the terms of only one of them.")
     a = current[kind]
     con.execute("INSERT INTO ec_acceptances(user_id,kind,version,agreement_id,accepted_at,ip) VALUES(?,?,?,?,?,?) "
                 "ON CONFLICT(user_id,kind,version) DO NOTHING", (user["id"], kind, a["version"], a["id"], _now(), str(ip or "")[:60]))

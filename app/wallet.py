@@ -97,6 +97,7 @@ def view(user: dict) -> dict:
         on = allowed(user, con)
     return {"enabled": True, "can_add": on, "balance_usd": _usd(c),
             "topups": [{"key": k, "label": v["label"], "usd": v["usd"], "signals": 0, "days": 0} for k, v in credits.CATALOG.items() if v.get("wallet")] if on else [],
+            "custom": {"key": credits.CUSTOM_TOPUP, "min_usd": credits.CUSTOM_TOPUP_MIN, "max_usd": credits.CUSTOM_TOPUP_MAX} if on else None,
             "ledger": ledger}
 
 

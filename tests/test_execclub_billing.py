@@ -64,18 +64,22 @@ def ec_put(k, v):
     sql("INSERT INTO ec_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, v)
 
 
-def accept_all(c):
+def accept_all(c, option="fee_billing"):
+    """Accept every agreement, except the billing option terms the member did not choose (they are exclusive)."""
     for a in c.get("/api/execclub/agreements").json()["agreements"]:
-        assert c.post("/api/execclub/agreements/accept", json={"kind": a["kind"]}).status_code == 200
+        k = a["kind"]
+        if k in ("fee_billing", "profit_share") and k != option:
+            continue
+        assert c.post("/api/execclub/agreements/accept", json={"kind": k}).status_code == 200, k
 
 
-def applicant(admin, tier="executive", equity=20000):
+def applicant(admin, tier="executive", equity=20000, option="fee_billing"):
     uid, c, email = mk()
     inv = admin.post("/api/admin/execclub/invitations", json={"email": email, "tier": tier}).json()["invitation"]
     rr = c.post("/api/execclub/redeem", json={"code": inv["code"]})
     assert rr.status_code == 200, rr.text
     mid = rr.json()["member"]["id"]
-    accept_all(c)
+    accept_all(c, option)
     r = admin.post(f"/api/admin/execclub/members/{mid}/approve", json={"equity_usd": equity})
     assert r.status_code == 200, r.text
     return {"uid": uid, "c": c, "email": email, "mid": mid, "tier": tier}
@@ -92,8 +96,8 @@ def pay_reg(m, expect=200):
     return oid
 
 
-def active(admin, tier="executive", equity=20000):
-    m = applicant(admin, tier, equity)
+def active(admin, tier="executive", equity=20000, option="fee_billing"):
+    m = applicant(admin, tier, equity, option)
     pay_reg(m)
     return m
 
@@ -285,7 +289,7 @@ class OptionExclusivityTests(Base):
         r = m["c"].post("/api/execclub/billing/option", json={"account_id": ec_id(aid), "mode": "share"})
         self.assertEqual(r.status_code, 409)
         # a fresh member on profit sharing: the fee cannot be bought while a period is open
-        m2 = active(self.ADMIN["c"], "executive", 20000)
+        m2 = active(self.ADMIN["c"], "executive", 20000, option="profit_share")
         aid2 = link(m2)
         self.assertEqual(m2["c"].post("/api/execclub/billing/option", json={"account_id": ec_id(aid2), "mode": "share"}).status_code, 200)
         with closing(execclub_billing.db()) as con:
@@ -295,6 +299,46 @@ class OptionExclusivityTests(Base):
             self.assertTrue(con.execute("SELECT 1 FROM ec_ps_periods WHERE account_id=? AND status='open'", (acct["id"],)).fetchone())
         self.assertEqual(m2["c"].post("/api/execclub/billing/option", json={"account_id": ec_id(aid2), "mode": "fee"}).status_code, 409)
         self.assertEqual(m2["c"].post("/api/billing/order", json={"product": "ec_qfee", "method": "trc20", "accepted": True}).status_code, 409)
+
+    def test_member_can_accept_the_terms_of_only_one_option(self):
+        m = applicant(self.ADMIN["c"], "executive", 20000, option="fee_billing")
+        r = m["c"].post("/api/execclub/agreements/accept", json={"kind": "profit_share"})
+        self.assertEqual(r.status_code, 409)
+        self.assertNotIn("profit_share", m["c"].get("/api/execclub").json()["accepted"])
+        m2 = applicant(self.ADMIN["c"], "executive", 20000, option="profit_share")
+        r = m2["c"].post("/api/execclub/agreements/accept", json={"kind": "fee_billing"})
+        self.assertEqual(r.status_code, 409)
+        self.assertNotIn("fee_billing", m2["c"].get("/api/execclub").json()["accepted"])
+
+    def test_one_option_per_membership_across_accounts_and_no_switch(self):
+        m = active(self.ADMIN["c"], "executive", 20000)
+        aid1 = link(m)
+        aid2 = link(m)
+        eid1, eid2 = ec_id(aid1), ec_id(aid2)
+        self.assertEqual(m["c"].post("/api/execclub/billing/option", json={"account_id": eid1, "mode": "fee"}).status_code, 200)
+        # the other option is refused on a second account of the same member
+        self.assertEqual(m["c"].post("/api/execclub/billing/option", json={"account_id": eid2, "mode": "share"}).status_code, 409)
+        # the same option is fine on the second account
+        self.assertEqual(m["c"].post("/api/execclub/billing/option", json={"account_id": eid2, "mode": "fee"}).status_code, 200)
+        self.assertEqual(m["c"].get("/api/execclub/billing").json()["option"], "fee")
+        # unlinking and linking again does not unlock the other option
+        self.assertEqual(self.ADMIN["c"].post(f"/api/admin/execclub/accounts/{eid1}/unlink").status_code, 200)
+        aid3 = link(m)
+        self.assertEqual(m["c"].post("/api/execclub/billing/option", json={"account_id": ec_id(aid3), "mode": "share"}).status_code, 409)
+
+    def test_profit_sharing_member_cannot_pay_or_be_granted_the_quarterly_fee(self):
+        m = active(self.ADMIN["c"], "executive", 20000, option="profit_share")
+        link(m)
+        r = m["c"].post("/api/billing/order", json={"product": "ec_qfee", "method": "trc20", "accepted": True})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(m["c"].get("/api/execclub/billing").json()["option"], "share")
+        with closing(execclub_billing.db()) as con:
+            self.assertEqual(execclub_billing._member_option(con, m["mid"]), "share")
+            mem = dict(con.execute("SELECT * FROM ec_members WHERE id=?", (m["mid"],)).fetchone())
+            with self.assertRaises(Exception) as cm:
+                execclub_billing.grant(con, m["uid"], "ec_qfee", 999999, "ref", None)
+            self.assertEqual(getattr(cm.exception, "status_code", None), 409)
+            self.assertIsNotNone(mem)
 
     def test_option_validation_and_permissions(self):
         m = active(self.ADMIN["c"], "executive", 20000)

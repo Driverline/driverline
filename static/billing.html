@@ -19,6 +19,7 @@
 <div id="crypto"></div>
 <div id="naira"></div>
 <div id="open"></div>
+<div id="ec"></div>
 <div id="shop"></div>
 <div class="card" id="fund" hidden><h2>Fund your Deriv account</h2><div class="mut">Deposits are made on Deriv's own secure site. TradeLens never handles your Deriv payments or funds.</div><a id="fundgo" href="#" target="_blank" rel="noopener" style="display:block;margin-top:8px;color:var(--gold2)">Open Deriv</a></div>
 <div class="card"><h2>Your orders</h2><div id="orders"><span class="mut">Loading...</span></div></div>
@@ -66,10 +67,25 @@ function renderWallet(){
   c.append(el('div','mut','Money you add stays in your wallet and is not used for anything until you choose to pay for a service with it. It can only be spent on TradeLens services and cannot be withdrawn.'));
   if(W.can_add&&D.enabled){
     c.append(el('h3','','Add money'));
-    W.topups.forEach(p=>{
+    W.topups.filter(p=>p.key!=='wallet10').forEach(p=>{
       const row=el('div');row.style.cssText='border-top:1px solid var(--line);margin-top:10px;padding-top:10px';
       const h=el('div','hd');h.append(el('span','','$'+p.usd),el('span','mut','added to your wallet'));
       const b=el('button','','Add $'+p.usd);b.style.marginTop='8px';b.onclick=()=>choose(p,row,b);row.append(h,b);c.append(row)});
+    if(W.custom){
+      const lo=W.custom.min_usd,hi=W.custom.max_usd;
+      const row=el('div');row.style.cssText='border-top:1px solid var(--line);margin-top:10px;padding-top:10px';
+      row.append(el('label','','Fund Wallet: enter any whole-dollar amount from $'+lo.toLocaleString()+' to $'+hi.toLocaleString()));
+      const i=document.createElement('input');i.type='number';i.min=String(lo);i.max=String(hi);i.step='1';i.inputMode='numeric';i.placeholder='Amount in dollars';
+      const msg=el('div','err');
+      const b=el('button','','Fund Wallet');b.style.marginTop='8px';b.dataset.label='Fund Wallet';
+      b.onclick=()=>{
+        const v=Number(i.value);
+        if(!i.value.trim()||!Number.isInteger(v)||v<lo||v>hi){msg.textContent='Enter a whole dollar amount from $'+lo.toLocaleString()+' to $'+hi.toLocaleString()+'.';return}
+        msg.textContent='';
+        choose({key:W.custom.key,label:'Wallet top-up $'+v.toLocaleString(),usd:v,amount_usd:v},row,b);
+      };
+      row.append(i,b,msg);c.append(row);
+    }
   }
   if(W.ledger.length){
     c.append(el('h3','','Wallet history'));
@@ -109,12 +125,13 @@ function askTerms(extra){
   });
 }
 function choose(p,row,btn){
-  const label='Buy '+p.label;
+  const label=btn&&btn.dataset.label?btn.dataset.label:'Buy '+p.label;
   const old=row.querySelector('.pick');if(old){old.remove();if(btn){btn.className='';btn.textContent=label}return}
   if(btn){btn.className='ghost open';btn.textContent='\u25B2 Hide payment options'}
   const box=el('div','pick');box.style.marginTop='8px';box.append(el('div','mut','Choose how you want to pay:'));
   const isTopup=String(p.key).startsWith('wallet');
-  if(!isTopup&&D.wallet&&D.wallet.enabled){
+  const isEC=String(p.key).startsWith('ec_');
+  if(!isTopup&&!isEC&&D.wallet&&D.wallet.enabled){
     const need=D.wallet.balance_usd+1e-9>=p.usd;
     const wb=el('button','','Pay with wallet \u00b7 $'+D.wallet.balance_usd.toFixed(2)+' available');wb.style.marginTop='8px';wb.disabled=!need;
     wb.onclick=async()=>{if(!await askTerms('The price is taken from your wallet balance straight away.'))return;wb.disabled=true;
@@ -128,7 +145,7 @@ function choose(p,row,btn){
     opts.forEach(op=>{
       const cb=el('button','','Pay with USDT ('+op.short+') \u00b7 automatic');cb.style.marginTop='8px';
       cb.onclick=async()=>{if(!await askTerms())return;cb.disabled=true;
-        try{const r=await api('/api/pay/crypto/order','POST',{product:p.key,accepted:true,currency:op.code||undefined});await load();openCrypto(r.order.id);window.scrollTo({top:0,behavior:'smooth'})}
+        try{const r=await api('/api/pay/crypto/order','POST',{product:p.key,accepted:true,currency:op.code||undefined,amount_usd:p.amount_usd});await load();openCrypto(r.order.id);window.scrollTo({top:0,behavior:'smooth'})}
         catch(e){alert(e.message);cb.disabled=false}};
       box.append(cb)});
     box.append(el('div','mut','Confirmed automatically on the network. No screenshot or transaction ID needed.'+(opts.length>1?' Pick the network your wallet or exchange uses.':'')));
@@ -138,7 +155,7 @@ function choose(p,row,btn){
     const n=D.naira.naira&&D.naira.naira[p.key];
     const nb=el('button','','Pay with Naira'+(n!=null?' \u00b7 \u20a6'+Number(n).toLocaleString():'')+' \u00b7 bank transfer');nb.style.marginTop='8px';
     nb.onclick=async()=>{if(!await askTerms())return;nb.disabled=true;
-      try{const r=await api('/api/pay/naira/order','POST',{product:p.key,accepted:true});await load();openNaira(r.order.id);window.scrollTo({top:0,behavior:'smooth'})}
+      try{const r=await api('/api/pay/naira/order','POST',{product:p.key,accepted:true,amount_usd:p.amount_usd});await load();openNaira(r.order.id);window.scrollTo({top:0,behavior:'smooth'})}
       catch(e){alert(e.message);nb.disabled=false}};
     box.append(nb,el('div','mut','Send a bank transfer to our Moniepoint account. Our team confirms the money and adds your signals. No screenshot needed.'+(D.naira.pilot?' (Pilot: only admin accounts see this.)':'')));
   }
@@ -147,8 +164,23 @@ function choose(p,row,btn){
   Object.entries(D.methods).forEach(([m,label])=>{
     const avail=D.pay[m];
     const b=el('button','ghost',label);b.disabled=!avail;
-    b.onclick=async()=>{if(!await askTerms())return;b.disabled=true;try{const r=await api('/api/billing/order','POST',{product:p.key,method:m,accepted:true});openId=r.order.id;await load();window.scrollTo({top:0,behavior:'smooth'})}catch(e){alert(e.message);b.disabled=false}};btns.append(b)});
+    b.onclick=async()=>{if(!await askTerms())return;b.disabled=true;try{const r=await api('/api/billing/order','POST',{product:p.key,method:m,accepted:true,amount_usd:p.amount_usd});openId=r.order.id;await load();window.scrollTo({top:0,behavior:'smooth'})}catch(e){alert(e.message);b.disabled=false}};btns.append(b)});
   box.append(btns);row.append(box);
+}
+function renderEC(){
+  const s=$('ec');s.textContent='';const L=D.ec_reg||[];
+  if(!L.length)return;
+  const c=el('div','card');c.append(el('h2','','Executive Club registration'),
+    el('div','mut','One-time registration fee for your approved Executive Club tier. It covers setup and risk management for one year and is separate from AI fees.'));
+  L.forEach(p=>{
+    const row=el('div');row.style.cssText='border-top:1px solid var(--line);margin-top:10px;padding-top:10px';
+    const h=el('div','hd');h.append(el('span','',p.label),el('span','',usd(p.usd)));row.append(h);
+    if(p.note)row.append(el('div','mut',p.note));
+    const label='Pay '+usd(p.usd)+' \u00b7 '+p.tier.charAt(0).toUpperCase()+p.tier.slice(1);
+    const b=el('button','',label);b.style.marginTop='8px';b.disabled=!p.available;b.dataset.label=label;
+    if(p.available)b.onclick=()=>choose(p,row,b);
+    row.append(b);c.append(row)});
+  s.append(c);
 }
 function showPaid(r){
   const w=$('open');w.textContent='';const c=el('div','card');c.append(el('h2','','Paid from your wallet'));
@@ -294,7 +326,7 @@ function renderLedger(){
   D.ledger.forEach(x=>{const r=el('div','kv');r.append(el('span','',(KIND[x.kind]||x.kind)+' \u00b7 '+date(x.created_at)),el('span',x.delta>0?'win':'mut',(x.delta>0?'+':'')+x.delta));b.append(r)});
 }
 async function load(){
-  try{D=await api('/api/billing');renderBalance();renderWallet();renderOpen();renderShop();renderOrders();renderLedger();
+  try{D=await api('/api/billing');renderBalance();renderWallet();renderOpen();renderEC();renderShop();renderOrders();renderLedger();
     try{const dv=await (await fetch('/api/public/deriv')).json();if(dv.enabled&&dv.cashier_url){$('fundgo').href=dv.cashier_url;$('fund').hidden=false}}catch(e){}
     try{const s=await (await fetch('/api/public/support')).json();$('sup').textContent=s.support?'Support: '+s.support:''}catch(e){}}
   catch(e){$('bal').textContent=e.message}

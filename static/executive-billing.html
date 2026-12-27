@@ -111,6 +111,8 @@ function render(){
     const b=el('button','','Pay '+usd(q));b.style.marginTop='8px';b.onclick=()=>pick('ec_qfee',qc,
       'The quarterly AI fee covers this calendar quarter and is not refunded once the quarter has started.');
     qc.append(b);
+  }else if(B.option==='share'){
+    qc.append(el('div','mut','Profit sharing (Option B) is the billing option for your membership. Option A and Option B are mutually exclusive, so the quarterly AI fee is not available.'));
   }else if(m.effective_status!=='active'){
     qc.append(el('div','mut','The quarterly fee is available once your membership is active.'));
   }else if(missingAgreements(['fee_billing']).length){
@@ -130,7 +132,7 @@ function render(){
 
   // accounts and option choice
   const ac=card('AI billing option per MT5 account');
-  ac.append(el('div','mut','Choose one option for each linked MT5 account. Option A (quarterly fee) and Option B (profit sharing) cannot both cover the same account for the same period. Profit sharing takes only realized net profit above the high-water mark, after earlier losses are recovered.'));
+  ac.append(el('div','mut','Option A (quarterly fee) and Option B (profit sharing) are mutually exclusive. Accept the terms of one option and choose it for your linked MT5 account. The choice is fixed: you cannot switch to the other option. Profit sharing takes only realized net profit above the high-water mark, after earlier losses are recovered.'));
   const accts=(B.accounts||[]).filter(a=>a.status==='linked');
   if(!accts.length){
     ac.append(el('div','empty','No linked MT5 accounts yet.'),linkLine('Link an MT5 account','/executive-mt5.html'));
@@ -139,19 +141,28 @@ function render(){
       const box=el('div','agree');
       const hd=el('div','hd');hd.append(el('span','',(a.label||'MT5 account')+(a.login?' · '+a.login:'')),el('span',a.billing_mode?'win':'warn',a.billing_mode?(MODE[a.billing_mode]||a.billing_mode):'No option chosen'));
       box.append(hd,el('div','mut','Linked '+date(a.linked_at)+(a.billing_since?' · billing since '+date(a.billing_since):'')));
-      const btns=el('div','btns');const bf=el('button',a.billing_mode==='fee'?'':'ghost','Use Option A · quarterly fee'),bs=el('button',a.billing_mode==='share'?'':'ghost','Use Option B · profit sharing');
-      const msg=el('div','mut');
+      const btns=el('div','btns');const msg=el('div','mut');
       const choose=async mode=>{
         if(mode==='share'&&!confirm('Choose profit sharing for this account? TradeLens takes its share of realized net profit above the high-water mark, after earlier losses are recovered.'))return;
         try{const r=await api('/api/execclub/billing/option','POST',{account_id:a.id,mode});await load();}
         catch(e){msg.className='err';msg.textContent=e.message}
       };
-      bf.onclick=()=>choose('fee');bs.onclick=()=>choose('share');
-      btns.append(bf,bs);box.append(btns,msg);
+      const lock=B.option||a.billing_mode||null;
+      if(lock){
+        const b=el('button',a.billing_mode===lock?'':'ghost','Use '+(lock==='fee'?'Option A · quarterly fee':'Option B · profit sharing'));
+        b.onclick=()=>choose(lock);
+        btns.append(b);
+        if(a.billing_mode===lock)msg.textContent='This account uses '+MODE[lock]+'. Option A and Option B are mutually exclusive; this membership cannot switch to the other option.';
+      }else{
+        const bf=el('button','ghost','Use Option A · quarterly fee'),bs=el('button','ghost','Use Option B · profit sharing');
+        bf.onclick=()=>choose('fee');bs.onclick=()=>choose('share');
+        btns.append(bf,bs);
+      }
+      box.append(btns,msg);
       ac.append(box);
     });
   }
-  ac.append(el('div','mut','Option A needs the quarterly fee terms (fee_billing). Option B needs the profit sharing terms (profit_share).'));
+  ac.append(el('div','mut','Option A needs the quarterly fee terms (fee_billing). Option B needs the profit sharing terms (profit_share). A member can accept the terms of only one option.'));
   root.append(ac);
 
   // statements

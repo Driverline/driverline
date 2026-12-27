@@ -82,10 +82,15 @@ function render(root){
   ac.append(el('div','mut','Read and accept each agreement before you apply, link an MT5 account or choose a billing option. Accepting records the version and the date.'));
   (D.agreements||[]).forEach(a=>{
     const ok=(D.accepted||[]).includes(a.kind);
+    const otherOpt={fee_billing:'profit_share',profit_share:'fee_billing'}[a.kind];
+    const blocked=otherOpt&&!ok&&(D.accepted||[]).includes(otherOpt);
     const box=el('div','agree');
-    const hd=el('div','hd');hd.append(el('span','',a.title),el('span',ok?'win':'warn',ok?'Accepted':'Not accepted'));
+    const hd=el('div','hd');hd.append(el('span','',a.title),el('span',ok?'win':(blocked?'mut':'warn'),ok?'Accepted':(blocked?'Not available':'Not accepted')));
     box.append(hd,el('div','mut',(NEED[a.kind]||'')+(NEED[a.kind]?' · ':'')+'Version '+a.version));
-    if(ok){
+    if(blocked){
+      box.append(el('p','',a.body));
+      box.append(el('div','mut','You accepted the terms of the other billing option. Option A and Option B are mutually exclusive: a member can accept the terms of only one of them.'));
+    }else if(ok){
       const det=document.createElement('details');const sm=document.createElement('summary');sm.textContent='Read the text';det.append(sm);
       const p=el('p','',a.body);det.append(p);box.append(det);
     }else{

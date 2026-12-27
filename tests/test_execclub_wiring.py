@@ -67,9 +67,13 @@ def ec_put(k, v):
     sql("INSERT INTO ec_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, v)
 
 
-def accept_all(c):
+def accept_all(c, option="profit_share"):
+    """Accept every agreement, except the billing option terms the member did not choose (they are exclusive)."""
     for a in c.get("/api/execclub/agreements").json()["agreements"]:
-        assert c.post("/api/execclub/agreements/accept", json={"kind": a["kind"]}).status_code == 200
+        k = a["kind"]
+        if k in ("fee_billing", "profit_share") and k != option:
+            continue
+        assert c.post("/api/execclub/agreements/accept", json={"kind": k}).status_code == 200, k
 
 
 def onboard(admin, tier="executive", equity=10000):

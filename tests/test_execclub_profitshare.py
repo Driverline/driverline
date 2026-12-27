@@ -63,16 +63,20 @@ def put(k, v):
     sql("INSERT INTO ec_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, v)
 
 
-def accept_all(c):
+def accept_all(c, option="profit_share"):
+    """Accept every agreement, except the billing option terms the member did not choose (they are exclusive)."""
     for a in c.get("/api/execclub/agreements").json()["agreements"]:
-        assert c.post("/api/execclub/agreements/accept", json={"kind": a["kind"]}).status_code == 200
+        k = a["kind"]
+        if k in ("fee_billing", "profit_share") and k != option:
+            continue
+        assert c.post("/api/execclub/agreements/accept", json={"kind": k}).status_code == 200, k
 
 
-def onboard(admin, tier="executive", equity=10000):
+def onboard(admin, tier="executive", equity=10000, option="profit_share"):
     uid, c, email = mk()
     inv = admin.post("/api/admin/execclub/invitations", json={"email": email, "tier": tier}).json()["invitation"]
     mid = c.post("/api/execclub/redeem", json={"code": inv["code"]}).json()["member"]["id"]
-    accept_all(c)
+    accept_all(c, option)
     r = admin.post(f"/api/admin/execclub/members/{mid}/approve", json={"equity_usd": equity})
     assert r.status_code == 200, r.text
     r = admin.post(f"/api/admin/execclub/members/{mid}/fee", json={"reference": f"BANK-{mid}"})
@@ -354,7 +358,7 @@ class ProfitShareTests(Base):
         self.assertEqual(r.status_code, 409)
 
     def test_fee_mode_accounts_are_not_charged_profit_share(self):
-        m = onboard(self.ADMIN["c"], "executive", 10000)
+        m = onboard(self.ADMIN["c"], "executive", 10000, option="fee_billing")
         aid, r = link(self.ADMIN["c"], m)
         m["c"].post("/api/execclub/billing/option", json={"account_id": acct_row(aid)["id"], "mode": "fee"})
         t = int(time.time()) + 10

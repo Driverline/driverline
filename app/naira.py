@@ -232,12 +232,12 @@ async def create_order(request):
     product = d.get("product")
     if d.get("accepted") is not True:
         raise HTTPException(422, "Please accept the Terms, Refunds and Support policy to continue")
-    if product not in credits.CATALOG and product not in credits.EC_CATALOG:
+    if product not in credits.CATALOG and product not in credits.EC_CATALOG and product != credits.CUSTOM_TOPUP:
         raise HTTPException(422, "Unknown product")
     credits.check_orderable(user, product)
     if _limited(f"create:{user['id']}", 6, 600):
         raise HTTPException(429, "Too many attempts. Please wait a few minutes.")
-    usd = credits._price_fields(user, product)["usd"]
+    usd = credits._price_fields(user, product, d.get("amount_usd"))["usd"]
     naira, now = naira_for(usd, rate()), _now()
     if naira < 1:
         raise HTTPException(409, "Pay with Naira is not available for this product right now")

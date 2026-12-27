@@ -92,6 +92,30 @@ def active_fee_period(con, member_id: int, now=None):
                        "AND starts_at<=? AND ends_at>? ORDER BY starts_at DESC LIMIT 1", (member_id, now, now)).fetchone()
 
 
+OPTION_LABEL = {"fee": "Option A (quarterly AI fee)", "share": "Option B (profit sharing)"}
+OPTION_TERMS = {"fee": "fee_billing", "share": "profit_share"}
+
+
+def _member_option(con, member_id: int):
+    """The one billing option locked to this member, if any: 'fee', 'share' or None.
+    Option A and Option B are mutually exclusive. Accepting one option's terms, or choosing it on any linked
+    account, locks the membership to that option, so the other option cannot be accepted, chosen or paid for."""
+    rows = con.execute("SELECT billing_mode FROM ec_accounts WHERE member_id=? AND billing_mode IN ('fee','share')",
+                       (member_id,)).fetchall()
+    modes = {r["billing_mode"] for r in rows}
+    if modes:
+        return "fee" if "fee" in modes else "share"
+    m = con.execute("SELECT user_id FROM ec_members WHERE id=?", (member_id,)).fetchone()
+    if not m:
+        return None
+    acc = execclub.accepted_kinds(con, m["user_id"])
+    if "profit_share" in acc and "fee_billing" not in acc:
+        return "share"
+    if "fee_billing" in acc and "profit_share" not in acc:
+        return "fee"
+    return None
+
+
 def _price_for_member(con, member, product: str, now=None) -> float:
     now = now or _now()
     spec = credits.EC_CATALOG.get(product)
@@ -112,6 +136,9 @@ def _price_for_member(con, member, product: str, now=None) -> float:
     if product == "ec_qfee":
         if not execclub.is_active(member, now):
             raise HTTPException(409, "Your Executive Club membership must be active before you can pay the quarterly AI fee.")
+        if _member_option(con, member["id"]) == "share":
+            raise HTTPException(409, "Profit sharing (Option B) is the billing option for this membership. Option A and Option B "
+                                     "are mutually exclusive, so the quarterly AI fee cannot be paid.")
         if member["approved_equity_cents"] is None:
             raise HTTPException(409, "Your approved equity has not been set yet")
         qs, _ = quarter_bounds(now)
@@ -158,6 +185,38 @@ def check_orderable(user: dict, product: str):
                                    (user["id"], product)).fetchone()
         if open_row:
             raise HTTPException(409, "You already have an open order for this payment. Complete it or cancel it first.")
+
+
+def registration_options(user: dict) -> list:
+    """The three Executive Club registration buttons for the Billing page. Each one is available only when this member
+    is approved for that tier and can pay it now (agreements accepted, fee not paid, no other blocking rule). The Club is
+    not shown at all while it is closed to this member."""
+    if not execclub.allowed(user):
+        return []
+    out = []
+    with closing(db()) as con:
+        m = execclub.member_by_user(con, user["id"])
+        for tier in ("executive", "elite", "sovereign"):
+            key, label = f"ec_reg_{tier}", execclub.TIERS[tier]["label"]
+            item = {"key": key, "tier": tier, "label": f"Executive Club registration - {label}",
+                    "usd": float(execclub.TIERS[tier]["fee_usd"]), "available": False, "note": ""}
+            if not m:
+                item["note"] = "Available after TradeLens approves your Executive Club application for this tier."
+            elif m["tier"] != tier:
+                mine = (execclub.TIERS.get(m["tier"]) or {}).get("label", m["tier"] or "another")
+                item["note"] = f"Your application is for the {mine} tier."
+            elif m["fee_paid_at"] or m["status"] == "active":
+                item["note"] = "The registration fee is already paid."
+            elif m["status"] != "approved":
+                item["note"] = "Available after TradeLens approves your application for this tier."
+            else:
+                try:
+                    _price_for_member(con, m, key, _now())
+                    item["available"] = True
+                except HTTPException as e:
+                    item["note"] = str(e.detail)
+            out.append(item)
+    return out
 
 
 # ---------------------------------------------------------------- registration fee and quarterly fee grants
@@ -238,6 +297,9 @@ def grant(con, uid: int, product: str, order_id: int, ref: str, admin_id=None) -
     if product == "ec_qfee":
         if not execclub.is_active(m, now):
             raise HTTPException(409, "The membership must be active to pay the quarterly AI fee")
+        if _member_option(con, m["id"]) == "share":
+            raise HTTPException(409, "Profit sharing (Option B) is the billing option for this membership. Option A and Option B "
+                                     "are mutually exclusive, so the quarterly AI fee cannot be paid.")
         if m["approved_equity_cents"] is None:
             raise HTTPException(409, "Approved equity is not set")
         execclub.require_accepted(con, uid, [*execclub.REQUIRED_AT_APPLICATION, "fee_billing"])
@@ -513,7 +575,8 @@ def get_account(con, user: dict, account_id) -> dict:
 
 
 def set_option(con, user: dict, account_id, mode: str, now=None) -> dict:
-    """Choose Option A ('fee') or Option B ('share') for one linked account. They cannot both cover the same period."""
+    """Choose Option A ('fee') or Option B ('share') for one linked account. The two options are mutually exclusive:
+    a member accepts the terms of one option, uses it on any linked account, and cannot switch to the other."""
     now = now or _now()
     if mode not in ("fee", "share"):
         raise HTTPException(422, "mode must be fee (quarterly fee) or share (profit sharing)")
@@ -523,7 +586,15 @@ def set_option(con, user: dict, account_id, mode: str, now=None) -> dict:
     acct = get_account(con, user, account_id)
     if acct["status"] != "linked":
         raise HTTPException(409, "Only a linked live USD account can choose a billing option")
-    execclub.require_accepted(con, user["id"], [*execclub.REQUIRED_AT_APPLICATION, "fee_billing" if mode == "fee" else "profit_share"])
+    other = "share" if mode == "fee" else "fee"
+    if OPTION_TERMS[other] in execclub.accepted_kinds(con, user["id"]):
+        raise HTTPException(409, f"You accepted the {OPTION_LABEL[other]} terms. Option A and Option B are mutually exclusive: "
+                                 f"a member can accept and use only one of them.")
+    locked = _member_option(con, m["id"])
+    if locked and locked != mode:
+        raise HTTPException(409, f"This membership uses {OPTION_LABEL[locked]}. Option A and Option B are mutually exclusive: "
+                                 f"a member can use only one option.")
+    execclub.require_accepted(con, user["id"], [*execclub.REQUIRED_AT_APPLICATION, OPTION_TERMS[mode]])
     if mode == "fee":
         p = con.execute("SELECT * FROM ec_ps_periods WHERE account_id=? AND status IN ('open','due') ORDER BY starts_at DESC LIMIT 1",
                         (acct["id"],)).fetchone()
@@ -578,7 +649,7 @@ def billing_view(con, user: dict) -> dict:
             quotes[key] = None
     return {"member": execclub.member_public(con, m, now), "accounts": accounts, "payments": payments,
             "service_periods": periods, "ps_periods": ps, "quotes": quotes,
-            "fee_active": bool(active_fee_period(con, m["id"], now)),
+            "fee_active": bool(active_fee_period(con, m["id"], now)), "option": _member_option(con, m["id"]),
             "disclosure": "No return is guaranteed. Option A: 15% of approved equity at the start of the quarter, paid upfront. "
                           "Option B: TradeLens share of realized net profit above the high-water mark, after earlier losses are recovered."}
 

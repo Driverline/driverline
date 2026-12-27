@@ -46,8 +46,11 @@ existing signal credit, wallet balance, token price or subscription entitlement 
   realized net above the high-water mark, so earlier losses are recovered first. The TradeLens share is taken only
   from eligible profit. An admin closes due periods, records the settlement reference, and may record adjustments
   or withdrawals (a withdrawal lowers the high-water mark to the remaining realized total).
-* **Exclusive** — one account cannot have an open profit-share period and a paid quarterly fee for the same
-  period. Switching is refused while the other option covers the quarter.
+* **Exclusive** — Option A and Option B are mutually exclusive per member. A member accepts the terms of only one
+  option (`fee_billing` or `profit_share`). Accepting one option's terms, or choosing it on a linked account, locks the
+  membership to that option: the other option's terms cannot be accepted, the other option cannot be chosen on any
+  account, and the quarterly fee cannot be paid or granted. Unlinking and linking the account again does not unlock
+  the other option. Agreement version `2026-12-v2` states this rule.
 * EC products never appear in the ordinary shop list, are excluded from referral rewards, and are refused by the
   wallet payment endpoint. No signal credits or wallet money are used for any EC fee.
 
