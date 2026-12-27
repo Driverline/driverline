@@ -176,6 +176,43 @@ class RegistrationFeeTests(Base):
         self.assertEqual(m["c"].post("/api/billing/order", json={"product": "ec_reg_executive", "method": "trc20", "accepted": True}).status_code, 409)
         self.assertEqual(self.ADMIN["c"].post(f"/api/admin/execclub/members/{m['mid']}/fee", json={"reference": "BANK-X"}).status_code, 409)
 
+    def test_earlier_acceptance_stays_valid_when_the_agreement_text_is_unchanged(self):
+        m = applicant(self.ADMIN["c"], "executive", 20000)
+        old = "2026-12-v1"
+        with closing(execclub.db()) as con:
+            low = con.execute("SELECT MIN(id) AS m FROM ec_agreements").fetchone()["m"] - 1
+            for kind in ("membership_terms", "risk_disclosure"):
+                title, body = execclub.AGREEMENTS[kind]
+                con.execute("INSERT INTO ec_agreements(id,kind,version,title,body,active,created_at) VALUES(?,?,?,?,?,1,?)",
+                            (low, kind, old, title, body, 1766700000))
+                low -= 1
+                con.execute("DELETE FROM ec_acceptances WHERE user_id=? AND kind=?", (m["uid"], kind))
+                con.execute("INSERT INTO ec_acceptances(user_id,kind,version,accepted_at) VALUES(?,?,?,?)",
+                            (m["uid"], kind, old, 1766700000))
+            con.commit()
+        opts = {o["tier"]: o for o in m["c"].get("/api/billing").json()["ec_reg"]}
+        self.assertTrue(opts["executive"]["available"], opts)
+        o = m["c"].post("/api/billing/order", json={"product": "ec_reg_executive", "method": "trc20", "accepted": True})
+        self.assertEqual(o.status_code, 200, o.text)
+
+    def test_earlier_acceptance_does_not_count_when_the_text_changed(self):
+        m = applicant(self.ADMIN["c"], "executive", 20000)
+        o = m["c"].post("/api/billing/order", json={"product": "ec_reg_executive", "method": "trc20", "accepted": True})
+        self.assertEqual(o.status_code, 200, o.text)
+        self.ADMIN["c"].post(f"/api/admin/billing/order/{o.json()['order']['id']}/approve")
+        with closing(execclub.db()) as con:
+            low = con.execute("SELECT MIN(id) AS m FROM ec_agreements").fetchone()["m"] - 1
+            con.execute("INSERT INTO ec_agreements(id,kind,version,title,body,active,created_at) VALUES(?,'fee_billing','old','old text','old text',1,?)",
+                        (low, 1766700000))
+            con.execute("DELETE FROM ec_acceptances WHERE user_id=? AND kind='fee_billing'", (m["uid"],))
+            con.execute("INSERT INTO ec_acceptances(user_id,kind,version,accepted_at) VALUES(?,'fee_billing','old',?)",
+                        (m["uid"], 1766700000))
+            con.commit()
+            self.assertNotIn("fee_billing", execclub.accepted_kinds(con, m["uid"]))
+        r = m["c"].post("/api/billing/order", json={"product": "ec_qfee", "method": "trc20", "accepted": True})
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("fee_billing", r.text)
+
     def test_tier_prices_are_fixed_on_the_server(self):
         for tier, fee in (("elite", 1000.0), ("sovereign", 1500.0)):
             m = applicant(self.ADMIN["c"], tier, 60000 if tier == "elite" else 200000)
