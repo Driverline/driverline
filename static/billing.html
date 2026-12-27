@@ -167,19 +167,45 @@ function choose(p,row,btn){
     b.onclick=async()=>{if(!await askTerms())return;b.disabled=true;try{const r=await api('/api/billing/order','POST',{product:p.key,method:m,accepted:true,amount_usd:p.amount_usd});openId=r.order.id;await load();window.scrollTo({top:0,behavior:'smooth'})}catch(e){alert(e.message);b.disabled=false}};btns.append(b)});
   box.append(btns);row.append(box);
 }
+const EC_OPEN=['pending','submitted','confirming','review'];
+function ecOrderAction(row,o){
+  row.append(el('div','mut','Open order '+o.ref+' \u00b7 '+usd(o.amount_usd)+' \u00b7 '+(STATUS[o.status]||o.status)));
+  if(o.method==='nowpayments'){
+    if(o.status==='pending'||o.status==='confirming'){const v=el('button','ghost','View payment');v.onclick=()=>{openCrypto(o.id,true);window.scrollTo({top:0,behavior:'smooth'})};row.append(v)}
+    else if(o.status==='review')row.append(el('div','warn','This payment is being checked by our team. Quote the reference above if you contact support.'));
+    return;
+  }
+  if(o.method==='moniepoint'){
+    if(o.status==='pending'||o.status==='review'){const v=el('button','ghost','View payment details');v.onclick=()=>{openNaira(o.id);window.scrollTo({top:0,behavior:'smooth'})};row.append(v)}
+    else if(o.status==='review')row.append(el('div','warn','This payment is being checked by our team. Quote the reference above if you contact support.'));
+    return;
+  }
+  if(o.status==='pending'){
+    const v=el('button','','Continue payment');v.style.marginTop='8px';v.onclick=()=>{openId=o.id;renderOpen();window.scrollTo({top:0,behavior:'smooth'})};row.append(v);
+    const c=el('button','ghost','Cancel this order');c.style.cssText='width:auto;padding:6px 12px;margin-top:6px';
+    c.onclick=async()=>{try{await api('/api/billing/order/'+o.id+'/cancel','POST');await load()}catch(e){alert(e.message)}};
+    row.append(c);
+  }else row.append(el('div','warn','Payment submitted. TradeLens will confirm it.'));
+}
 function renderEC(){
   const s=$('ec');s.textContent='';const L=D.ec_reg||[];
-  if(!L.length)return;
-  const c=el('div','card');c.append(el('h2','','Executive Club registration'),
-    el('div','mut','One-time registration fee for your approved Executive Club tier. It covers setup and risk management for one year and is separate from AI fees.'));
-  L.forEach(p=>{
+  const items=L.slice();if(D.ec_fee)items.push(D.ec_fee);
+  if(!items.length)return;
+  const c=el('div','card');c.append(el('h2','','Executive Club payments'),
+    el('div','mut','Your Executive Club fees are paid here through the same channels and accounts as every other TradeLens payment. Each order shows its purpose so our team can match your payment.'));
+  items.forEach(p=>{
     const row=el('div');row.style.cssText='border-top:1px solid var(--line);margin-top:10px;padding-top:10px';
-    const h=el('div','hd');h.append(el('span','',p.label),el('span','',usd(p.usd)));row.append(h);
+    const h=el('div','hd');h.append(el('span','',p.label),el('span','',p.usd!=null?usd(p.usd):''));row.append(h);
     if(p.note)row.append(el('div','mut',p.note));
-    const label='Pay '+usd(p.usd)+' \u00b7 '+p.tier.charAt(0).toUpperCase()+p.tier.slice(1);
+    const open=(D.orders||[]).find(o=>o.product===p.key&&EC_OPEN.includes(o.status));
+    if(open){ecOrderAction(row,open);c.append(row);return}
+    const isFee=p.key==='ec_qfee';
+    const label=p.usd!=null?('Pay '+usd(p.usd)+' \u00b7 '+(isFee?'Quarterly fee':p.tier.charAt(0).toUpperCase()+p.tier.slice(1))):(isFee?'Quarterly AI fee':p.label);
     const b=el('button','',label);b.style.marginTop='8px';b.disabled=!p.available;b.dataset.label=label;
     if(p.available)b.onclick=()=>choose(p,row,b);
-    row.append(b);c.append(row)});
+    row.append(b);
+    if(!p.available&&/fee_billing|membership terms|risk disclosure/i.test(p.note||'')){const a=el('a','','Open agreements');a.href='/executive.html#agreements';a.style.cssText='display:block;margin-top:8px;color:var(--gold2)';row.append(a)}
+    c.append(row)});
   s.append(c);
 }
 function showPaid(r){
@@ -331,7 +357,7 @@ async function load(){
     try{const s=await (await fetch('/api/public/support')).json();$('sup').textContent=s.support?'Support: '+s.support:''}catch(e){}}
   catch(e){$('bal').textContent=e.message}
 }
-load().then(()=>{if(location.hash==='#wallet'){const e=$('walletcard');if(e)e.scrollIntoView()}});
+load().then(()=>{const id=location.hash==='#wallet'?'walletcard':location.hash==='#ec'?'ec':null;const e=id&&$(id);if(e)e.scrollIntoView()});
 </script>
 <script src="/chat.js" defer></script>
 </body>

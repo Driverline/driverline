@@ -15,7 +15,6 @@
 <header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
 <main>
 <nav class="ecnav"><a href="/executive.html">Overview</a><a href="/executive-billing.html" class="on">Billing &amp; statements</a><a href="/executive-mt5.html">MT5 accounts</a></nav>
-<div id="payopen"></div>
 <div id="root"><div class="card"><span class="mut">Loading...</span></div></div>
 </main>
 <script>
@@ -42,10 +41,7 @@ function openOrder(product){return ((BILL&&BILL.orders)||[]).find(o=>o.product==
 function orderBox(box,o,what){
   box.append(kv('Order',o.ref+' · '+usd(o.amount_usd)+' · '+o.status));
   if(o.status==='pending'){
-    const b=el('button','','Continue payment');b.style.marginTop='8px';b.onclick=()=>showManual(o,BILL.pay||{});box.append(b);
-    const c=el('button','ghost','Cancel this order');c.style.cssText='width:auto;padding:6px 12px;margin-top:6px';
-    c.onclick=async()=>{try{await api('/api/billing/order/'+o.id+'/cancel','POST');await load()}catch(e){box.append(el('div','err',e.message))}};
-    box.append(c);
+    box.append(el('div','mut','Complete or cancel this order on the Billing page.'),linkLine('Go to Billing to finish this payment','/billing.html#ec'));
   }else{
     box.append(el('div','warn','Payment submitted. TradeLens will confirm it and '+what+'.'));
   }
@@ -87,9 +83,8 @@ function render(){
       orderBox(rc,oo,'activate your membership');
     }else if(fee!=null){
       rc.append(kv('Amount due',usd(fee)));
-      const b=el('button','','Pay '+usd(fee));b.style.marginTop='8px';b.onclick=()=>pick(regKey,rc,
-        'The registration fee is non-refundable once paid. It activates your membership for one year.');
-      rc.append(b);
+      const b=el('button','','Pay '+usd(fee)+' on Billing');b.style.marginTop='8px';b.onclick=()=>{location.href='/billing.html#ec'};
+      rc.append(b,el('div','mut','The registration fee is non-refundable once paid. It activates your membership for one year. Pay it on the Billing page through the same channels and accounts as every other payment.'));
     }else{
       const miss=missingAgreements(['membership_terms','risk_disclosure']);
       rc.append(el('div','warn',miss.length?'Accept the membership terms and the risk disclosure on the Overview page first.':'The registration fee is not open right now. Ask TradeLens support.'));
@@ -108,9 +103,8 @@ function render(){
     orderBox(qc,qo,'apply it to this quarter');
   }else if(q!=null){
     qc.append(kv("This quarter's fee",usd(q)));
-    const b=el('button','','Pay '+usd(q));b.style.marginTop='8px';b.onclick=()=>pick('ec_qfee',qc,
-      'The quarterly AI fee covers this calendar quarter and is not refunded once the quarter has started.');
-    qc.append(b);
+    const b=el('button','','Pay '+usd(q)+' on Billing');b.style.marginTop='8px';b.onclick=()=>{location.href='/billing.html#ec'};
+    qc.append(b,el('div','mut','The quarterly AI fee covers this calendar quarter and is not refunded once the quarter has started. Pay it on the Billing page through the same channels and accounts as every other payment.'));
   }else if(B.option==='share'){
     qc.append(el('div','mut','Profit sharing (Option B) is the billing option for your membership. Option A and Option B are mutually exclusive, so the quarterly AI fee is not available.'));
   }else if(m.effective_status!=='active'){
@@ -196,45 +190,6 @@ function render(){
   root.append(f);
 }
 
-// ---- payment: creates an ordinary billing order for an Executive Club product, then completes it here or on Billing
-function pick(product,box,note){
-  const old=box.querySelector('.pick');if(old){old.remove();return}
-  const p=el('div','pick');p.style.cssText='margin-top:10px;border-top:1px solid var(--line);padding-top:10px';
-  p.append(el('div','warn',note));
-  const row=el('div','btns');row.style.flexWrap='wrap';
-  const api_=BILL||{};
-  Object.entries(api_.methods||{}).forEach(([method,label])=>{
-    const b=el('button','ghost',label);b.style.cssText='width:auto;padding:8px 12px';
-    b.onclick=async()=>{b.disabled=true;try{const r=await api('/api/billing/order','POST',{product,method,accepted:true});showManual(r.order,r.pay||api_.pay||{})}catch(e){alert(e.message);b.disabled=false}};
-    row.append(b);
-  });
-  const nr=api_.naira||{};
-  if(nr.enabled){const b=el('button','','Pay with Naira · bank transfer');
-    b.onclick=async()=>{b.disabled=true;try{const r=await api('/api/pay/naira/order','POST',{product,accepted:true});location.href='/billing.html#naira'}catch(e){alert(e.message);b.disabled=false}};
-    row.append(b);p.append(el('div','mut','Naira payment instructions open on the Billing page.'))}
-  const cr=api_.crypto||{};
-  if(cr.enabled){const b=el('button','','Pay with USDT · automatic');
-    b.onclick=async()=>{b.disabled=true;try{const r=await api('/api/pay/crypto/order','POST',{product,accepted:true});location.href='/billing.html#crypto'}catch(e){alert(e.message);b.disabled=false}};
-    row.append(b);p.append(el('div','mut','Automatic USDT payment instructions open on the Billing page.'))}
-  p.append(row,el('div','mut','Signals and wallet balance are never used for Executive Club fees.'));
-  box.append(p);
-}
-function showManual(o,pay){
-  const w=$('payopen');w.textContent='';
-  const c=card('Pay for '+o.label);
-  c.append(el('div','mut','Order reference '+o.ref+'. Pay the exact amount shown, then enter your transaction ID below.'));
-  const net=o.method==='trc20'?'TRON (TRC20)':'BNB Smart Chain (BEP20)';
-  c.append(kv('Amount',usd(o.amount_usd)+' USDT'),kv('Network',net),kv('Address',pay[o.method]||'Ask support for the address'));
-  c.append(el('div','warn','Send only USDT, on the '+net+' network. Funds sent on the wrong network can be lost.'));
-  if(pay.note)c.append(el('div','mut',pay.note));
-  const i=document.createElement('input');i.placeholder='Transaction ID or transfer reference';
-  const msg=el('div','err');
-  const go=el('button','','I have paid');go.style.marginTop='8px';
-  go.onclick=async()=>{go.disabled=true;try{await api('/api/billing/order/'+o.id+'/paid','POST',{txid:i.value});w.textContent='';await load()}catch(e){msg.textContent=e.message;go.disabled=false}};
-  const cx=el('button','ghost','Cancel this order');cx.style.marginTop='8px';
-  cx.onclick=async()=>{try{await api('/api/billing/order/'+o.id+'/cancel','POST');w.textContent='';await load()}catch(e){msg.textContent=e.message}};
-  c.append(i,go,cx,msg);w.append(c);w.scrollIntoView({behavior:'smooth'});
-}
 async function showStatement(pid){
   const w=$('stdetail');if(!w)return;
   w.textContent='';const c=card('Statement');w.append(c);

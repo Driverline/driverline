@@ -396,5 +396,28 @@ class OptionExclusivityTests(Base):
         self.assertEqual(c.get("/api/execclub/billing").json()["member"], None)
 
 
+class BillingPageEntryTests(Base):
+    def test_billing_api_lists_the_quarterly_fee_for_an_active_member(self):
+        m = active(self.ADMIN["c"], "executive", 20000)
+        fee = m["c"].get("/api/billing").json()["ec_fee"]
+        self.assertEqual((fee["key"], fee["usd"], fee["available"]), ("ec_qfee", 3000.0, True))
+        # once the fee is paid for this quarter the row is hidden
+        o = m["c"].post("/api/billing/order", json={"product": "ec_qfee", "method": "trc20", "accepted": True})
+        self.assertEqual(o.status_code, 200, o.text)
+        self.assertEqual(self.ADMIN["c"].post(f"/api/admin/billing/order/{o.json()['order']['id']}/approve").status_code, 200)
+        self.assertIsNone(m["c"].get("/api/billing").json()["ec_fee"])
+
+    def test_quarterly_fee_row_hides_for_profit_sharing_members(self):
+        m = active(self.ADMIN["c"], "executive", 20000, option="profit_share")
+        self.assertIsNone(m["c"].get("/api/billing").json()["ec_fee"])
+
+    def test_executive_billing_page_sends_members_to_billing_to_pay(self):
+        page = self.ADMIN["c"].get("/executive-billing.html").text
+        self.assertNotIn("Ask support for the address", page)
+        self.assertNotIn("showManual", page)
+        self.assertIn("/billing.html#ec", page)
+        self.assertIn("ec_fee", self.ADMIN["c"].get("/billing.html").text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

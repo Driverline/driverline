@@ -476,9 +476,10 @@ async def billing_view(request):
     try:
         from . import execclub_billing
         ec_reg = execclub_billing.registration_options(user)
+        ec_fee = execclub_billing.quarterly_fee_option(user)
     except Exception as e:
         print(f"[execclub] registration options failed: {type(e).__name__}", flush=True)
-        ec_reg = []
+        ec_reg, ec_fee = [], None
     with closing(db()) as con:
         s = settings(con)
         orders = [_order_public(r) for r in con.execute(
@@ -509,7 +510,7 @@ async def billing_view(request):
     return JSONResponse({
         "enabled": shop, "grandfathered": grandfathered(user), "balance": balance(user["id"]), "welcome": WELCOME,
         "partner": _partner_view(user), "crypto": crypto, "naira": naira,
-        "copy_plan": cp, "wallet": _wallet_view(user), "ec_reg": ec_reg,
+        "copy_plan": cp, "wallet": _wallet_view(user), "ec_reg": ec_reg, "ec_fee": ec_fee,
         "catalog": [{"key": k, **{f: v[f] for f in ("label", "usd", "signals", "days", "notify", "mt5")},
                      "copy": bool(v.get("copy")), "copy_ib": bool(v.get("copy_ib")) and __import__("app.perks", fromlist=["x"]).grants_on(), **_price_fields(user, k)}
                     for k, v in CATALOG.items() if not v.get("wallet")],
