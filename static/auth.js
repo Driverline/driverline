@@ -30,7 +30,7 @@
     if(/^\/(login|reset)/.test(location.pathname))return;
     try{const r=await f('/api/inbox/summary');if(r.ok)setBadge(document.querySelector('nav.tabs a[href="/inbox.html"]'),(await r.json()).unread||0)}catch(x){}
     const ad=document.querySelector('nav.tabs a[href="/admin-messages.html"]');
-    if(ad)try{const r=await f('/api/admin/inbox/summary');if(r.ok){const j=await r.json();setBadge(ad,(j.unread||0)+(j.alerts||0))}}catch(x){}
+    if(ad)try{const r=await f('/api/admin/inbox/summary');if(r.ok){const j=await r.json();setBadge(ad,(j.unread||0)+(j.alerts||0)+(j.whatsapp||0))}}catch(x){}
   };
   function tabs(){
     const h=document.querySelector('header');
@@ -96,7 +96,7 @@
       const n=document.querySelector('nav.tabs');if(!n||n.querySelector('[data-options]'))return;
       const a=document.createElement('a');a.href='/options.html';a.textContent='Options';a.dataset.options='1';
       if(location.pathname==='/options.html')a.className='on';
-      const m=n.querySelector('[data-auto]')||n.querySelector('a[href="/mt5.html"]');if(m)m.after(a);else n.append(a)}catch(x){}
+      const m=n.querySelector('a[href="/auto.html"]')||n.querySelector('a[href="/mt5.html"]');if(m)m.after(a);else n.append(a)}catch(x){}
   }
   async function execTab(){          // the Executive Club tab appears only where the server says the programme is open to this account
     try{const r=await f('/api/execclub');if(!r.ok)return;
