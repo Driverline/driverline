@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options, simulator_sso, execclub, execclub_billing, execclub_events, execclub_mt5
+from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options, simulator_sso, execclub, execclub_billing, execclub_events, execclub_mt5, whatsapp, whatsapp_admin
 from .engine import jobs as engine_jobs
 from .engine import signals_service as engine_signals
 from .engine import sqe_lite
@@ -212,6 +212,8 @@ routes = [
     *copy_plan.routes,
     *mt5_requests.routes,
     *inbox.routes,
+    *whatsapp.routes,
+    *whatsapp_admin.routes,
     *admin_alerts.routes,
     *recap.routes,
     *rewards.routes,

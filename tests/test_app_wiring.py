@@ -68,13 +68,16 @@ class Wiring(unittest.TestCase):
         self.assertEqual(self.m.post("/api/admin/broadcast", json={"body": "x"}).status_code, 403)
         self.assertEqual(self.m.post("/api/admin/inbox/send", json={"user_id": self.oid, "body": "x"}).status_code, 403)
         self.assertEqual(self.m.get("/api/admin/perks").status_code, 403)
+        self.assertEqual(self.anon.get("/api/admin/whatsapp/status").status_code, 401)
+        self.assertEqual(self.m.post("/api/admin/whatsapp/send", json={"wa_id": "2348012345678", "body": "x"}).status_code, 403)
 
     def test_pages_and_nav(self):
-        for p in ("/inbox.html", "/admin-messages.html", "/billing.html"):
+        for p in ("/inbox.html", "/admin-messages.html", "/admin-whatsapp.html", "/billing.html"):
             self.assertEqual(self.anon.get(p).status_code, 200, p)
         js = self.anon.get("/auth.js").text
         self.assertIn("'Messages','/inbox.html'", js)
         self.assertIn("/admin-messages.html", js)
+        self.assertIn("/admin-whatsapp.html", js)
 
     def test_billing_and_admin_perks_show_the_new_numbers(self):
         b = self.m.get("/api/billing").json()
