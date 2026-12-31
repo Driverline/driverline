@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TradeLens WhatsApp support (admin)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/auth.js"></script>
+<style>
+.conv{display:block;width:100%;text-align:left;background:transparent;border:1px solid var(--line);color:var(--tx);box-shadow:none;border-radius:12px;padding:10px 12px;margin:6px 0;font-weight:500;letter-spacing:0}
+.conv.on{border-color:var(--gold)}
+.conv b{display:block;overflow-wrap:anywhere}
+.conv small{display:block;color:var(--mut);overflow-wrap:anywhere;margin-top:2px}
+.dot{display:inline-block;background:var(--gold);color:#02122c;border-radius:99px;font-size:11px;font-weight:700;padding:1px 7px;margin-left:6px;vertical-align:middle}
+.msg{max-width:86%;padding:9px 12px;border-radius:12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.35}
+.msg small{display:block;margin-top:4px;color:var(--mut);font-size:11px}
+.msg.me{margin-left:auto;background:#0d2a63;border:1px solid var(--line)}
+.msg.them{margin-right:auto;background:#06122f;border:1px solid var(--line);border-left:3px solid var(--gold)}
+#wathread{max-height:55vh;overflow-y:auto}
+</style>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main>
+<div class="mut" id="me"></div>
+<div id="note" class="mut"></div>
+
+<div class="card"><h2>WhatsApp support <span id="wan"></span></h2>
+  <div class="mut" id="wastat">Loading...</div>
+  <div class="mut" style="margin:4px 0 6px">Messages sent to the TradeLens support number on WhatsApp. Open a conversation to read it and reply on WhatsApp.</div>
+  <div id="waconvs"><span class="mut">Loading...</span></div>
+</div>
+
+<div class="card" id="wacard" hidden><h2 id="wahead"></h2>
+  <div id="wathread"></div>
+  <textarea id="wareply" rows="3" maxlength="2000" placeholder="Reply on WhatsApp"></textarea>
+  <button id="wasend" style="margin-top:8px">Send on WhatsApp</button>
+  <div id="wanote" class="err" style="margin-top:6px"></div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+async function api(path,method,body){
+  const r=await fetch('/api/admin'+path,{method:method||'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:('HTTP '+r.status));return d}
+const when=t=>new Date(t*1000).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+let waOpen=null,busy=false;
+async function loadStatus(){
+  try{const d=await api('/whatsapp/status');let s;
+    if(d.ready)s='Connected. Webhook: '+d.webhook_url;
+    else if(d.dry_run)s='Dry run is on: messages are stored, replies are recorded but not sent to WhatsApp.';
+    else s='Not set up yet. Still needed in Render: '+(d.missing||[]).join(', ')+'.';
+    if(!d.ready&&d.dry_run&&(d.missing||[]).length)s+=' Still needed for go-live: '+d.missing.join(', ')+'.';
+    if(d.template)s+=' Template for replies after 24 hours: '+d.template+' ('+d.graph_version+').';
+    $('wastat').textContent=s;
+  }catch(e){$('wastat').textContent=e.message}
+}
+async function loadConvs(){
+  const d=await api('/whatsapp'),box=$('waconvs');box.textContent='';
+  const unread=d.conversations.reduce((a,c)=>a+c.unread,0);
+  $('wan').textContent='';if(unread)$('wan').append(el('span','dot',unread+' unread'));
+  if(!d.conversations.length)box.append(el('div','mut','No WhatsApp conversations yet. Messages sent to the support number appear here.'));
+  d.conversations.forEach(c=>{
+    const b=el('button','conv'+(waOpen===c.wa_id?' on':''));
+    const t=el('b','',(c.profile_name||'WhatsApp customer')+' · +'+c.wa_id);if(c.unread)t.append(el('span','dot',String(c.unread)));
+    b.append(t,el('small','',(c.last?(c.last.direction==='out'?'You: ':'')+c.last.body+(c.last.status==='failed'?' (not sent)':'')+' · '+when(c.last.created_at):'')));
+    b.onclick=()=>openWa(c.wa_id);box.append(b)});
+}
+async function openWa(id){
+  waOpen=id;const d=await api('/whatsapp/'+id),t=$('wathread');t.textContent='';
+  $('wacard').hidden=false;$('wahead').textContent=(d.contact.profile_name||'WhatsApp customer')+' · +'+id;
+  d.messages.forEach(m=>{const x=el('div','msg '+(m.direction==='out'?'me':'them'));
+    const state=m.status==='failed'?' · not sent':m.status==='dry_run'?' · dry run':(m.status?' · '+m.status:'');
+    x.append(document.createTextNode(m.body),el('small','',(m.direction==='out'?'You':'Customer')+state+' · '+when(m.created_at)+(m.error?' · '+m.error:'')));t.append(x)});
+  t.scrollTop=t.scrollHeight;
+  if(d.messages.some(m=>m.direction==='in'&&!m.read)){await api('/whatsapp/'+id+'/read','POST');if(window.dlBadge)window.dlBadge()}
+  await loadConvs();
+}
+$('wasend').onclick=async()=>{
+  const body=$('wareply').value.trim();$('wanote').textContent='';$('wanote').className='err';if(!body||!waOpen)return;$('wasend').disabled=true;
+  try{const r=await api('/whatsapp/send','POST',{wa_id:waOpen,body});$('wareply').value='';await openWa(waOpen);
+    if(r.dry_run){$('wanote').className='mut';$('wanote').textContent='Dry run: the reply was recorded but not sent to WhatsApp.';}}
+  catch(e){try{await openWa(waOpen)}catch(x){}$('wanote').className='err';$('wanote').textContent=e.message}
+  $('wasend').disabled=false;
+};
+async function refresh(){
+  if(busy)return;busy=true;
+  try{await loadConvs()}catch(e){$('note').className='err';$('note').textContent=e.message}
+  busy=false;
+}
+loadStatus();refresh();
+setInterval(()=>{if(!document.hidden)refresh()},30000);
+</script>
+</body>
+</html>
