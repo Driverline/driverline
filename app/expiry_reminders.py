@@ -147,17 +147,21 @@ def due_for_all(now: int):
 
 def run_once(now: int = None, sender=None) -> int:
     """One pass. Returns the number of members messaged."""
+    now = int(now or time.time())
+    try:                                       # keep member status in step with paid plans: member while active, free after expiry
+        credits.sync_member_tiers(now)
+    except Exception as e:
+        print(f"[expiry] tier sync failed: {type(e).__name__}", flush=True)
     if not credits.billing_on():
         return 0
-    now = int(now or time.time())
     sender = sender or push._send
     sent = 0
     for uid, ends in due_for_all(now):
         with closing(auth.db()) as ac:
-            u = ac.execute("SELECT id, tier, blocked FROM users WHERE id=?", (uid,)).fetchone()
+            u = ac.execute("SELECT id, tier, paid_tier, blocked FROM users WHERE id=?", (uid,)).fetchone()
         if not u or u["blocked"] or u["tier"] == "admin":
             continue
-        user = {"id": uid, "tier": u["tier"]}
+        user = {"id": uid, "tier": u["tier"], "paid_tier": u["paid_tier"]}
         todo = []
         for svc, end in ends.items():
             st = stage_of(end, now)

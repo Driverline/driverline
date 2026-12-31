@@ -14,6 +14,11 @@ CODE_RE = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
 
 async def overview(request):
     me = auth.require_admin(request)
+    try:                                       # show paid members and expired plans with the current tier
+        from . import credits
+        credits.sync_member_tiers()
+    except Exception as e:
+        print(f"[billing] tier sync failed: {type(e).__name__}", flush=True)
     with closing(auth.db()) as con:
         users = [dict(r) for r in con.execute(
             "SELECT u.id,u.email,u.tier,u.blocked,u.created_at,COALESCE(g.n,0) AS used_today "
@@ -43,10 +48,24 @@ async def set_tier(request):
     if d.get("tier") not in ("free", "member", "admin"):
         raise HTTPException(422, "tier must be free, member or admin")
     with closing(auth.db()) as con:
-        if not con.execute("UPDATE users SET tier=? WHERE id=?", (d["tier"], uid)).rowcount:
+        if not con.execute("UPDATE users SET tier=?, paid_tier=0 WHERE id=?", (d["tier"], uid)).rowcount:
             raise HTTPException(404, "No such user")
         con.commit()
     return JSONResponse({"ok": True})
+
+
+async def directory(request):
+    """Admin only: every member email, sorted, for the copy-and-email directory page."""
+    me = auth.require_admin(request)
+    try:
+        from . import credits
+        credits.sync_member_tiers()
+    except Exception as e:
+        print(f"[billing] tier sync failed: {type(e).__name__}", flush=True)
+    with closing(auth.db()) as con:
+        users = [dict(r) for r in con.execute(
+            "SELECT id,email,tier,blocked,created_at FROM users ORDER BY lower(email), id").fetchall()]
+    return JSONResponse({"me": me["email"], "users": users, "count": len(users)})
 
 
 async def set_blocked(request):
@@ -133,6 +152,7 @@ routes = [
     Route("/api/admin/backtest", backtest_status, methods=["GET"]),
     Route("/api/admin/radar", radar_info, methods=["GET"]),
     Route("/api/admin/overview", overview, methods=["GET"]),
+    Route("/api/admin/directory", directory, methods=["GET"]),
     Route("/api/admin/users/{uid:int}/tier", set_tier, methods=["POST"]),
     Route("/api/admin/users/{uid:int}/block", set_blocked, methods=["POST"]),
     Route("/api/admin/users/{uid:int}/reset-link", reset_link, methods=["POST"]),

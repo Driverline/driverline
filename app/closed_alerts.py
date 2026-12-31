@@ -81,8 +81,8 @@ def notify_closed(uid: int, trades: list, currency=None, sender=None) -> int:
     from . import signal_feed as F
     sender = sender or push._send
     with closing(auth.db()) as con:
-        u = con.execute("SELECT tier, blocked FROM users WHERE id=?", (uid,)).fetchone()
-    if not u or u["blocked"] or not credits.entitled({"id": uid, "tier": u["tier"]}, "notify"):
+        u = con.execute("SELECT tier, paid_tier, blocked FROM users WHERE id=?", (uid,)).fetchone()
+    if not u or u["blocked"] or not credits.entitled({"id": uid, "tier": u["tier"], "paid_tier": u["paid_tier"]}, "notify"):
         return 0
     with closing(F.db()) as con:
         prefs = F._prefs(con, uid)

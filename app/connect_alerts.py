@@ -90,7 +90,7 @@ def notify_new(signal_ids: list, sender=None) -> int:
     now = datetime.now(timezone.utc)
     with closing(F.db()) as con, closing(connect.db()) as cdb:
         links = [dict(r) for r in con.execute(
-            "SELECT l.user_id, l.telegram_id, u.tier FROM telegram_links l JOIN users u ON u.id=l.user_id "
+            "SELECT l.user_id, l.telegram_id, u.tier, u.paid_tier FROM telegram_links l JOIN users u ON u.id=l.user_id "
             "WHERE l.revoked_at IS NULL AND u.blocked=0").fetchall()]
         for sid in signal_ids:
             sig = con.execute("SELECT * FROM signals WHERE id=?", (sid,)).fetchone()
@@ -98,7 +98,7 @@ def notify_new(signal_ids: list, sender=None) -> int:
                 continue
             for link in links:
                 uid = link["user_id"]
-                user = {"id": uid, "tier": link["tier"]}
+                user = {"id": uid, "tier": link["tier"], "paid_tier": link["paid_tier"]}
                 if not credits.entitled(user, "notify"):
                     continue
                 p = F._prefs(con, uid)

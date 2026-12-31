@@ -432,10 +432,10 @@ def enrol(con, aid: int, uid: int, how: str = "auto") -> bool:
     Not for Signals Plus members whose copy trading replaces their signals: that is a choice they must make themselves."""
     if con.execute("SELECT 1 FROM copy_members WHERE account_id=?", (aid,)).fetchone():
         return False
-    user = con.execute("SELECT id, tier FROM users WHERE id=?", (uid,)).fetchone()
+    user = con.execute("SELECT id, tier, paid_tier FROM users WHERE id=?", (uid,)).fetchone()
     if not user:
         return False
-    st = copy_plan.state({"id": uid, "tier": user["tier"]}, con)
+    st = copy_plan.state({"id": uid, "tier": user["tier"], "paid_tier": user["paid_tier"]}, con)
     if not st["copy"] or st["swap"]:
         return False
     try:
@@ -743,10 +743,10 @@ def setup_board(mid) -> list:
     with closing(ea.db()) as con:
         ids |= {r["user_id"] for r in con.execute("SELECT user_id FROM copy_subs WHERE ends_at>?", (_now(),)).fetchall()}
         for uid in sorted(ids):
-            u = con.execute("SELECT id, email, tier FROM users WHERE id=?", (uid,)).fetchone()
+            u = con.execute("SELECT id, email, tier, paid_tier FROM users WHERE id=?", (uid,)).fetchone()
             if not u:
                 continue
-            st = copy_plan.state({"id": uid, "tier": u["tier"]}, con)
+            st = copy_plan.state({"id": uid, "tier": u["tier"], "paid_tier": u["paid_tier"]}, con)
             if not st["copy"]:
                 continue
             accts = [a for a in ea.user_accounts(con, uid) if a["id"] != mid]

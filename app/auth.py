@@ -27,7 +27,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 AUTH_SCHEMA = """
     CREATE TABLE IF NOT EXISTS users(id {ID}, email TEXT UNIQUE NOT NULL,
         pw_hash TEXT NOT NULL, tier TEXT NOT NULL DEFAULT 'free', blocked INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL);
+        created_at TEXT NOT NULL, paid_tier INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS invites(code TEXT PRIMARY KEY, tier TEXT NOT NULL, uses_left INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS usage(user_id INTEGER, day TEXT, n INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(user_id, day));
@@ -35,8 +35,13 @@ AUTH_SCHEMA = """
         expires_at BIGINT NOT NULL)"""
 
 
+def _migrate(con):
+    # 1 when the account is a member only because a paid plan is active (credits.sync_member_tier). Additive.
+    con.add_column("users", "paid_tier", "INTEGER NOT NULL DEFAULT 0")
+
+
 def db():
-    return dbx.connect("auth", AUTH_SCHEMA)
+    return dbx.connect("auth", AUTH_SCHEMA, _migrate)
 
 
 def _now():
@@ -112,7 +117,13 @@ def current_user(request):
         r = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     if not r or r["blocked"] or _tag(r["pw_hash"]) != tag:
         return None
-    return dict(r)
+    u = dict(r)
+    try:                                       # paid users are members while their plan runs, and free after it ends (credits.py)
+        from . import credits
+        credits.sync_member_tier(u)
+    except Exception as e:
+        print(f"[billing] tier sync failed: {type(e).__name__}", flush=True)
+    return u
 
 
 def require_user(request) -> dict:

@@ -17,6 +17,8 @@ header .chip{flex:1 1 150px;min-width:150px;max-width:none}   /* with the wallet
 .brand img{height:38px;width:auto;display:block;mix-blend-mode:lighten}
 .brand b{display:block;font:800 21px/1.1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;letter-spacing:.01em}
 .brand b i{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand b::after{content:"2.0";display:inline-block;margin-left:2px;font:900 1.18em/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:-.02em;vertical-align:baseline;transform:rotate(-5deg) translateY(2px);transform-origin:left bottom;background:linear-gradient(165deg,#fff7b8 0%,#ffe066 30%,#f7c22e 60%,#ffe98a 85%,#e0a51a 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 1px 0 rgba(0,0,0,.65)) drop-shadow(0 0 7px rgba(255,209,64,.55))}
+.brand.no20 b::after{content:none}
 .brand small{display:block;margin:0;font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:var(--mut)}
 header a{color:var(--gold);text-decoration:none;font-size:15px}
 main{padding:16px;max-width:560px;margin:0 auto;width:100%}

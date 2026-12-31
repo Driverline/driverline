@@ -146,11 +146,15 @@ async def lifespan(app):
     except Exception as e:
         print(f"[startup] admin bootstrap failed: {e}", flush=True)
     for _name, _db in (("commission retirement guard", commission.db), ("partner tables", partners.db), ("academy tables", academy.db),
-                       ("executive club tables", execclub.db)):   # additive; idempotent
+                       ("executive club tables", execclub.db), ("billing tables", credits.db)):   # additive; idempotent
         try:
             await asyncio.to_thread(lambda f=_db: f().close())
         except Exception as e:
             print(f"[startup] {_name} failed: {type(e).__name__}: {e}", flush=True)
+    try:                                   # paid users are members while their plan runs, and free after it expires
+        await asyncio.to_thread(credits.sync_member_tiers)
+    except Exception as e:
+        print(f"[startup] member tier sync failed: {type(e).__name__}: {e}", flush=True)
     tasks = await radar.background_loops() if os.environ.get("DRIVERLINE_RADAR", "1") != "0" else []
     if os.environ.get("DRIVERLINE_SIGNALS", "1") != "0":
         tasks.append(asyncio.create_task(signal_feed.signal_loop()))

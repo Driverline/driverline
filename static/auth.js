@@ -119,6 +119,8 @@
     if(location.pathname==='/admin-rewards.html')w.className='on';n.append(w);
     const x=document.createElement('a');x.href='/admin-executive.html';x.textContent='Executive';x.dataset.admin='1';
     if(location.pathname==='/admin-executive.html')x.className='on';n.append(x);
+    const d=document.createElement('a');d.href='/admin-directory.html';d.textContent='Directory';d.dataset.admin='1';
+    if(location.pathname==='/admin-directory.html')d.className='on';n.append(d);
   }
   // The tab bar stays at the top while the page scrolls (see theme.css). Keep the current page's tab in view inside the bar.
   function showActiveTab(){

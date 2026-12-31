@@ -109,13 +109,13 @@ def copy_until(uid: int, ea_con=None) -> int:
     """Seconds-since-epoch until which this member may copy trades, 0 when they may not."""
     from . import ea
     if ea_con is not None:
-        r = ea_con.execute("SELECT tier FROM users WHERE id=?", (uid,)).fetchone()
+        r = ea_con.execute("SELECT tier, paid_tier FROM users WHERE id=?", (uid,)).fetchone()
     else:
         with closing(ea.db()) as c:
-            r = c.execute("SELECT tier FROM users WHERE id=?", (uid,)).fetchone()
+            r = c.execute("SELECT tier, paid_tier FROM users WHERE id=?", (uid,)).fetchone()
     if not r:
         return 0
-    return state({"id": uid, "tier": r["tier"]}, ea_con)["until"]
+    return state({"id": uid, "tier": r["tier"], "paid_tier": r["paid_tier"]}, ea_con)["until"]
 
 
 def copy_active(user: dict) -> bool:

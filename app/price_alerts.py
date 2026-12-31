@@ -161,11 +161,11 @@ def deliver(r: dict, price: float, sender=None) -> int:
     sender = sender or push._send
     title, body = message(r, price)
     with closing(auth.db()) as con:
-        u = con.execute("SELECT id, tier, blocked FROM users WHERE id=?", (r["user_id"],)).fetchone()
+        u = con.execute("SELECT id, tier, paid_tier, blocked FROM users WHERE id=?", (r["user_id"],)).fetchone()
     if not u or u["blocked"]:
         return 0
     sent = 0
-    if _entitled({"id": u["id"], "tier": u["tier"]}):
+    if _entitled({"id": u["id"], "tier": u["tier"], "paid_tier": u["paid_tier"]}):
         with closing(push.db()) as con:
             subs = [dict(s) for s in con.execute("SELECT * FROM push_subs WHERE user_id=?", (r["user_id"],)).fetchall()]
         gone = []
