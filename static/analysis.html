@@ -253,13 +253,31 @@ function render(d){
   box.append(factsBlock(d));
   feed.append(box);showResult(box);
 }
+async function analyseRequest(key){
+  // A server restart returns an empty body. Wait and retry so the restart does not become an error.
+  let lastErr=null;const waits=[1000,2000,4000,6000];
+  for(let i=0;i<=waits.length;i++){
+    if(i)await new Promise(r=>setTimeout(r,waits[i-1]));
+    let r;
+    try{r=await fetch('/api/tradecard/'+key)}catch(e){lastErr=e;continue}
+    const text=await r.text();let d=null;
+    if(text){try{d=JSON.parse(text)}catch(e){}}
+    if(!d){
+      const retry=[502,503,504].includes(r.status)||!text;
+      lastErr=new Error('The server restarted or did not answer. Please try again in a few seconds.');
+      if(retry)continue;
+      throw lastErr;
+    }
+    if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:('HTTP '+r.status));
+    return d;
+  }
+  throw lastErr||new Error('The server did not answer. Please try again.');
+}
 btn.onclick=async()=>{
   btn.disabled=true;btn.textContent='Analyzing...';
   busyKey=sym.value;if(lastRadar)renderRadar(lastRadar);     // the matching Analyse button shows "Analysing..." at once
   try{
-    const r=await fetch('/api/tradecard/'+sym.value);
-    const d=await r.json();
-    if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));
+    const d=await analyseRequest(sym.value);
     render(d);
   }catch(e){const m=el('div','msg err','Error: '+e.message);feed.append(m);showResult(m)}
   btn.disabled=false;label();window.dlMe&&dlMe();
