@@ -1,4 +1,5 @@
 """MT5 companion: connection keys, account sync from the EA, risk rules and risk checks."""
+import asyncio
 import hashlib
 import json
 import math
@@ -298,6 +299,19 @@ async def report(request):
     acc = d.get("account") if isinstance(d, dict) else None
     if not isinstance(acc, dict):
         raise HTTPException(422, "account is required")
+    # All database work runs in a worker thread, so it never blocks the main server loop.
+    out, uid, fresh, currency = await asyncio.to_thread(_report_sync, key, d)
+    if fresh:                                  # tell the member their trades closed; runs in the background, never delays the EA
+        try:
+            from . import closed_alerts
+            asyncio.get_running_loop().run_in_executor(None, closed_alerts.notify_closed, uid, fresh, currency)
+        except Exception as e:
+            print(f"[push] closed-trade alert not started: {type(e).__name__}", flush=True)
+    return JSONResponse(out)
+
+
+def _report_sync(key, d):
+    acc = d.get("account") or {}
     with closing(db()) as con:
         r = con.execute("SELECT a.id, a.user_id, a.login, a.last_seen, u.blocked, u.tier, u.paid_tier FROM ea_accounts a JOIN users u ON u.id=a.user_id "
                         "WHERE a.key_hash=?", (_hash(key),)).fetchone()
@@ -388,19 +402,11 @@ async def report(request):
     out = risk_check(state, rules)
     fresh: list = []
     out["journal"] = journal.import_mt5(uid, acc.get("login"), closed, int(_f(acc.get("server_offset"))), fresh) if closed else 0
-    if fresh:                                  # tell the member their trades closed; runs in the background, never delays the EA
-        try:
-            import asyncio
-            from . import closed_alerts
-            asyncio.get_running_loop().run_in_executor(None, closed_alerts.notify_closed, uid, fresh, acc.get("currency"))
-        except Exception as e:
-            print(f"[push] closed-trade alert not started: {type(e).__name__}", flush=True)
-    return JSONResponse(out)
+    return out, uid, fresh, acc.get("currency")
 
 
-def _key_account(con, request):
+def _key_account(con, key):
     """(account id, user id) of the connection key an EA sent."""
-    key = request.headers.get("x-driverline-key", "")
     if not key:
         raise HTTPException(401, "Missing connection key")
     r = con.execute("SELECT a.id, a.user_id, u.blocked, u.tier, u.paid_tier FROM ea_accounts a JOIN users u ON u.id=a.user_id "
@@ -465,8 +471,16 @@ async def command_create(request):
 
 async def poll(request):
     """The EA asks: is there a command waiting for me? (Each MT5 account has its own key, so it only ever sees its own commands.)"""
+    key = request.headers.get("x-driverline-key", "")
+    if not key:
+        raise HTTPException(401, "Missing connection key")
+    # The database work runs in a worker thread, so fast EA polling never blocks other requests.
+    return JSONResponse(await asyncio.to_thread(_poll_sync, key))
+
+
+def _poll_sync(key):
     with closing(db()) as con:
-        aid, uid = _key_account(con, request)
+        aid, uid = _key_account(con, key)
         now = time.time()
         if now - _last_poll.get(aid, 0) < 1:
             raise HTTPException(429, "Polling too fast")
@@ -511,14 +525,20 @@ async def poll(request):
         flat.update(sym=p["symbol"], ptype=p["ptype"], lots=num(p["lots"]), price=num(p["price"]), limit=num(p["limit"]),
                     sl=num(p["sl"]), tp=num(p["tp"]), exp_min=str(int(p["exp_min"])), ref=num(p["ref"]),
                     maxdev=num(p["maxdev"]), cmt=p["comment"])
-    return JSONResponse({"cmd": r["kind"] if r else "", "id": r["id"] if r else 0,
-                         "ticket": (r["ticket"] or 0) if r else 0, **flat})
+    return {"cmd": r["kind"] if r else "", "id": r["id"] if r else 0,
+            "ticket": (r["ticket"] or 0) if r else 0, **flat}
 
 
 async def result(request):
     d = await auth._json(request)
+    key = request.headers.get("x-driverline-key", "")
+    await asyncio.to_thread(_result_sync, key, d)
+    return JSONResponse({"ok": True})
+
+
+def _result_sync(key, d):
     with closing(db()) as con:
-        aid, uid = _key_account(con, request)
+        aid, uid = _key_account(con, key)
         try:
             cid = int(d["id"])
         except (KeyError, TypeError, ValueError):
@@ -528,7 +548,6 @@ async def result(request):
         con.execute("UPDATE ea_commands SET status=?, result=? WHERE id=? AND account_id=? AND status='sent'",
                     ("done" if d.get("ok") else "failed", res, cid, aid))
         con.commit()
-    return JSONResponse({"ok": True})
 
 
 # Every account starts protected: breakeven, trailing stop, trailing take-profit and equity protection (a protective stop) are ON, and the member can switch
@@ -948,6 +967,10 @@ async def key_revoke(request):
 
 
 async def status(request):
+    return JSONResponse(await asyncio.to_thread(_status_sync, request))
+
+
+def _status_sync(request):
     u = auth.require_user(request)
     now = time.time()
     with closing(db()) as con:
@@ -957,8 +980,8 @@ async def status(request):
         if not rows and request.query_params.get("account") not in (None, ""):
             raise HTTPException(404, "That MT5 account was not found")
         if not rows:
-            return JSONResponse({**base, "has_key": False, "connected": False, "last_seen_ago": None, "rules": dict(DEFAULT_RULES),
-                                 "manage": dict(MANAGE_DEFAULT), "account_id": None})
+            return {**base, "has_key": False, "connected": False, "last_seen_ago": None, "rules": dict(DEFAULT_RULES),
+                    "manage": dict(MANAGE_DEFAULT), "account_id": None}
         a = resolve(con, u["id"], request.query_params.get("account"))
         aid = a["id"]
         s = con.execute("SELECT state, updated_at FROM ea_acct_state WHERE account_id=?", (aid,)).fetchone()
@@ -986,7 +1009,7 @@ async def status(request):
             stat = "no reply"
         out["command"] = {"id": cmd["id"], "kind": cmd["kind"], "ticket": cmd["ticket"], "status": stat,
                           "result": json.loads(cmd["result"]) if cmd["result"] else None}
-    return JSONResponse(out)
+    return out
 
 
 async def rules_save(request):

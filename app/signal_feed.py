@@ -286,19 +286,14 @@ async def scan_validated(now: int, data: dict = None) -> list:
     return new
 
 
-async def scan_signals(data: dict = None) -> list:
-    """Checks the latest closed candles for setups and updates open ones. Returns the new signals."""
-    provided = data
-    combos = allowed_combos()
-    # Scan synthetic indices always; forex and gold only while they have published setups or still-open signals to track.
+def _tracked_instruments() -> set:
     with closing(db()) as con:
-        tracked = {r["instrument"] for r in con.execute("SELECT DISTINCT instrument FROM signals WHERE status='open'").fetchall()}
-    live = {m for (m, _, _) in combos}
-    active = {k: v for k, v in INSTRUMENTS.items() if market(k) == "synthetic" or market(k) in live or k in tracked}
-    if data is None:
-        from . import deriv
-        data = await deriv.fetch_multi([v[0] for v in active.values()], ("M5", "M15", "H1", "H4"), 300)
-    now, new = int(time.time()), []
+        return {r["instrument"] for r in con.execute("SELECT DISTINCT instrument FROM signals WHERE status='open'").fetchall()}
+
+
+def _scan_instruments(active: dict, data: dict, now: int, combos: dict) -> list:
+    """The blocking part of scan_signals: candle maths and database writes. Runs in a worker thread."""
+    new = []
     with closing(db()) as con:
         for key, (code, name) in active.items():
             d = data.get(code)
@@ -354,6 +349,22 @@ async def scan_signals(data: dict = None) -> list:
                          combo["hit"], combo["be"], combo["avg_r"], combo["t"], expires))
                     new.append(sid)
         con.commit()
+    return new
+
+
+async def scan_signals(data: dict = None) -> list:
+    """Checks the latest closed candles for setups and updates open ones. Returns the new signals."""
+    provided = data
+    combos = await asyncio.to_thread(allowed_combos)
+    # Scan synthetic indices always; forex and gold only while they have published setups or still-open signals to track.
+    tracked = await asyncio.to_thread(_tracked_instruments)
+    live = {m for (m, _, _) in combos}
+    active = {k: v for k, v in INSTRUMENTS.items() if market(k) == "synthetic" or market(k) in live or k in tracked}
+    if data is None:
+        from . import deriv
+        data = await deriv.fetch_multi([v[0] for v in active.values()], ("M5", "M15", "H1", "H4"), 300)
+    now = int(time.time())
+    new = await asyncio.to_thread(_scan_instruments, active, data, now, combos)
     new += await scan_validated(now, provided)
     return new
 
