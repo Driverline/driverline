@@ -60,7 +60,7 @@ function render(root){
     if(m.approved_equity_usd!=null)mc.append(kv('Approved equity',usd(m.approved_equity_usd)));
     if(m.status_note)mc.append(el('div','mut','Note from TradeLens: '+m.status_note));
     if(st==='applied')mc.append(el('div','mut','Accept the membership terms and the risk disclosure below. TradeLens reviews your application and sets your approved equity.'));
-    if(st==='approved')mc.append(el('div','mut','Your application is approved. Pay the one-time registration fee to activate your membership.'),linkLine('Go to Billing to pay the registration fee','/executive-billing.html'));
+    if(st==='approved')mc.append(el('div','mut','Your application is approved. Pay the one-time registration fee to activate your membership.'),linkLine('Go to Billing to pay the registration fee','/billing.html#ec'));
     if(st==='active')mc.append(linkLine('Billing and profit-share statements','/executive-billing.html'),linkLine('Linked MT5 accounts','/executive-mt5.html'));
   }
   root.append(mc);

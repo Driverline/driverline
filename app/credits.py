@@ -96,6 +96,8 @@ CUSTOM_TOPUP_MAX = 500000
 CUSTOM_TOPUP_SPEC = {"label": "Wallet top-up", "usd": 0, "signals": 0, "days": 0, "notify": False, "mt5": False,
                      "wallet": True, "custom": True}
 REWARD_EXCLUDED_KEYS = WALLET_KEYS + EC_KEYS + (CUSTOM_TOPUP,)
+# Paid plans that make an account a member while they run (plus, pro, copy, vaultlite, vault). Free grants are not in this list.
+PAID_PLANS = tuple(k for k, v in CATALOG.items() if v.get("days") and not v.get("wallet"))
 
 
 def custom_topup_usd(value) -> float:
@@ -247,6 +249,8 @@ def grant_product(con, uid: int, product: str, order_id: int, ref: str, admin_id
         start = max(now, last or 0)
         con.execute("INSERT INTO billing_subs(user_id,plan,starts_at,ends_at,order_id) VALUES(?,?,?,?,?)",
                     (uid, product, start, start + p["days"] * 86400, order_id))
+        if product in PAID_PLANS:          # a paid plan makes a free account a member at once (sync_member_tier keeps it in step)
+            con.execute("UPDATE users SET tier='member', paid_tier=1 WHERE id=? AND tier='free' AND paid_tier=0", (uid,))
     return fresh
 
 
@@ -290,8 +294,56 @@ def ensure_welcome(uid: int):
 
 # ---------------------------------------------------------------- who is entitled to what
 def grandfathered(user: dict) -> bool:
-    """Members and the admin keep exactly what they had before billing existed."""
-    return user["tier"] in ("member", "admin")
+    """Members and the admin keep exactly what they had before billing existed. A member made by an active paid plan
+    (paid_tier=1) is not grandfathered: they get only what their plan gives, and they return to free when it ends."""
+    if user["tier"] == "admin":
+        return True
+    return user["tier"] == "member" and not user.get("paid_tier")
+
+
+def sync_member_tier(user: dict, now: int = None) -> bool:
+    """Keeps one account's tier in step with its paid plans and updates the user dict in place.
+    A free account with an active paid plan becomes member (paid_tier=1). A paid_tier member with no active paid plan
+    becomes free again. Admins and manually set members are left alone. True if the tier changed."""
+    if user.get("tier") == "admin":
+        return False
+    now = int(now if now is not None else _now())
+    uid = user["id"]
+    with closing(db()) as con:
+        q = "SELECT 1 FROM billing_subs WHERE user_id=? AND ends_at>? AND plan IN (%s) LIMIT 1" % ",".join("?" * len(PAID_PLANS))
+        active = con.execute(q, (uid, now, *PAID_PLANS)).fetchone()
+        if active and user.get("tier") == "free" and not user.get("paid_tier"):
+            con.execute("UPDATE users SET tier='member', paid_tier=1 WHERE id=? AND tier='free' AND paid_tier=0", (uid,))
+            con.commit()
+            user["tier"], user["paid_tier"] = "member", 1
+            return True
+        if not active and user.get("tier") == "member" and user.get("paid_tier"):
+            con.execute("UPDATE users SET tier='free', paid_tier=0 WHERE id=?", (uid,))
+            con.commit()
+            user["tier"], user["paid_tier"] = "free", 0
+            return True
+    return False
+
+
+def sync_member_tiers(now: int = None) -> int:
+    """The same rule for every account in one pass (at startup, on a schedule and when an admin opens the list).
+    Returns the number of accounts whose tier changed."""
+    now = int(now if now is not None else _now())
+    marks = ",".join("?" * len(PAID_PLANS))
+    with closing(db()) as con:
+        active = [r["user_id"] for r in con.execute(
+            "SELECT DISTINCT user_id FROM billing_subs WHERE ends_at>? AND plan IN (%s)" % marks, (now, *PAID_PLANS)).fetchall()]
+        changed = 0
+        if active:
+            ins = ",".join("?" * len(active))
+            changed += con.execute("UPDATE users SET tier='member', paid_tier=1 WHERE tier='free' AND paid_tier=0 AND id IN (%s)" % ins,
+                                   active).rowcount
+            changed += con.execute("UPDATE users SET tier='free', paid_tier=0 WHERE tier='member' AND paid_tier=1 AND id NOT IN (%s)" % ins,
+                                   active).rowcount
+        else:
+            changed += con.execute("UPDATE users SET tier='free', paid_tier=0 WHERE tier='member' AND paid_tier=1").rowcount
+        con.commit()
+    return changed
 
 
 def active_plans(uid: int) -> list:
@@ -476,9 +528,10 @@ async def billing_view(request):
     try:
         from . import execclub_billing
         ec_reg = execclub_billing.registration_options(user)
+        ec_fee = execclub_billing.quarterly_fee_option(user)
     except Exception as e:
         print(f"[execclub] registration options failed: {type(e).__name__}", flush=True)
-        ec_reg = []
+        ec_reg, ec_fee = [], None
     with closing(db()) as con:
         s = settings(con)
         orders = [_order_public(r) for r in con.execute(
@@ -509,7 +562,7 @@ async def billing_view(request):
     return JSONResponse({
         "enabled": shop, "grandfathered": grandfathered(user), "balance": balance(user["id"]), "welcome": WELCOME,
         "partner": _partner_view(user), "crypto": crypto, "naira": naira,
-        "copy_plan": cp, "wallet": _wallet_view(user), "ec_reg": ec_reg,
+        "copy_plan": cp, "wallet": _wallet_view(user), "ec_reg": ec_reg, "ec_fee": ec_fee,
         "catalog": [{"key": k, **{f: v[f] for f in ("label", "usd", "signals", "days", "notify", "mt5")},
                      "copy": bool(v.get("copy")), "copy_ib": bool(v.get("copy_ib")) and __import__("app.perks", fromlist=["x"]).grants_on(), **_price_fields(user, k)}
                     for k, v in CATALOG.items() if not v.get("wallet")],

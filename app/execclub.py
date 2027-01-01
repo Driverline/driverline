@@ -355,9 +355,19 @@ def current_agreements(con) -> list:
 
 
 def accepted_kinds(con, uid: int) -> set:
-    rows = con.execute("SELECT kind, version FROM ec_acceptances WHERE user_id=?", (uid,)).fetchall()
-    current = {a["kind"]: a["version"] for a in current_agreements(con)}
-    return {r["kind"] for r in rows if current.get(r["kind"]) == r["version"]}
+    """Agreements this user has accepted in their current form. An acceptance of an earlier version still counts when
+    the agreement text is identical, so a version bump for one agreement does not invalidate the others."""
+    current = {a["kind"]: a for a in current_agreements(con)}
+    rows = con.execute("SELECT a.kind, a.version, g.body FROM ec_acceptances a "
+                       "LEFT JOIN ec_agreements g ON g.kind=a.kind AND g.version=a.version WHERE a.user_id=?", (uid,)).fetchall()
+    out = set()
+    for r in rows:
+        cur = current.get(r["kind"])
+        if not cur:
+            continue
+        if r["version"] == cur["version"] or (r["body"] is not None and r["body"] == cur["body"]):
+            out.add(r["kind"])
+    return out
 
 
 def accept_agreement(con, user: dict, kind: str, ip: str = "") -> dict:

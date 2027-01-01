@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TradeLens Admin: Member directory</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/auth.js"></script>
+<style>
+.row{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding:10px 0}
+.row:first-child{border-top:0}
+.row .em{flex:1;min-width:0;overflow-wrap:anywhere;font-size:15px}
+.row .mut{font-size:12px}
+.row button{width:auto;flex:none;padding:7px 12px;font-size:13px}
+.bar{display:flex;gap:8px;align-items:center;margin:8px 0}
+.bar button{width:auto;flex:none;padding:10px 14px;font-size:14px}
+</style>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main id="root"><span class="mut">Loading...</span></main>
+<script>
+const $=id=>document.getElementById(id);
+let ALL=[];
+async function api(path){
+  const r=await fetch('/api/admin'+path,{headers:{'content-type':'application/json'}});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));
+  return d;
+}
+async function copy(text,btn){
+  try{await navigator.clipboard.writeText(text);const old=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=old},1200)}
+  catch(e){const t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();try{document.execCommand('copy');const old=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=old},1200)}catch(x){}t.remove()}
+}
+function draw(){
+  const root=$('root'),q=($('q')?$('q').value:'').trim().toLowerCase();
+  const list=ALL.filter(u=>!q||u.email.toLowerCase().includes(q)||u.tier.includes(q));
+  const box=$('list');box.textContent='';
+  $('count').textContent=list.length+' of '+ALL.length+' emails';
+  if(!list.length){box.append(Object.assign(document.createElement('div'),{className:'mut',textContent:'No email matches that search.'}));return}
+  list.forEach(u=>{
+    const row=document.createElement('div');row.className='row';
+    const em=document.createElement('div');em.className='em';
+    em.append(document.createTextNode(u.email));
+    const sub=document.createElement('div');sub.className='mut';sub.textContent=u.tier+(u.blocked?' · blocked':'');
+    em.append(sub);
+    const b=document.createElement('button');b.type='button';b.textContent='Copy';
+    b.onclick=()=>copy(u.email,b);
+    row.append(em,b);box.append(row);
+  });
+}
+async function load(){
+  try{
+    const d=await api('/directory');ALL=d.users||[];
+    const root=$('root');root.textContent='';
+    root.append(Object.assign(document.createElement('div'),{className:'mut',textContent:'Signed in as '+d.me}));
+    const c=document.createElement('div');c.className='card';
+    const h=document.createElement('h2');h.textContent='Member emails';
+    const info=document.createElement('div');info.className='mut';
+    info.textContent='Every TradeLens account email. Tap Copy beside an email to copy it.';
+    const inp=document.createElement('input');inp.id='q';inp.type='search';inp.placeholder='Search email or status';inp.autocomplete='off';
+    inp.oninput=draw;
+    const bar=document.createElement('div');bar.className='bar';
+    const cnt=document.createElement('div');cnt.id='count';cnt.className='mut';cnt.style.flex='1';
+    const ca=document.createElement('button');ca.type='button';ca.className='ghost';ca.textContent='Copy all emails';
+    ca.onclick=()=>copy(ALL.map(u=>u.email).join(', '),ca);
+    bar.append(cnt,ca);
+    const list=document.createElement('div');list.id='list';
+    c.append(h,info,inp,bar,list);root.append(c);
+    draw();
+  }catch(e){$('root').textContent=e.message}
+}
+load();
+</script>
+</body>
+</html>

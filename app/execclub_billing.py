@@ -219,6 +219,33 @@ def registration_options(user: dict) -> list:
     return out
 
 
+def quarterly_fee_option(user: dict):
+    """The quarterly AI fee row for the Billing page, when the member has an active membership and the fee is due.
+    It is hidden when the membership uses Option B (profit sharing) or the fee is already paid for this quarter."""
+    if not execclub.allowed(user):
+        return None
+    now = _now()
+    with closing(db()) as con:
+        m = execclub.member_by_user(con, user["id"])
+        if not m or not execclub.is_active(m, now):
+            return None
+        if _member_option(con, m["id"]) == "share":
+            return None
+        if active_fee_period(con, m["id"], now):
+            return None
+        qs, _ = quarter_bounds(now)
+        if con.execute("SELECT 1 FROM ec_payments WHERE member_id=? AND kind='quarterly' AND period_start=?",
+                       (m["id"], qs)).fetchone():
+            return None
+        item = {"key": "ec_qfee", "label": "Executive Club quarterly AI fee", "usd": None, "available": False, "note": ""}
+        try:
+            item["usd"] = _price_for_member(con, m, "ec_qfee", now)
+            item["available"] = True
+        except HTTPException as e:
+            item["note"] = str(e.detail)
+        return item
+
+
 # ---------------------------------------------------------------- registration fee and quarterly fee grants
 def _activate_after_fee(con, m: dict, now: int):
     con.execute("UPDATE ec_members SET fee_paid_at=?, fee_expires_at=?, status='active', activated_at=?, updated_at=? WHERE id=?",

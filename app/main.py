@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options, simulator_sso, execclub, execclub_billing, execclub_events, execclub_mt5
+from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options, simulator_sso, execclub, execclub_billing, execclub_events, execclub_mt5, whatsapp, whatsapp_admin
 from .engine import jobs as engine_jobs
 from .engine import signals_service as engine_signals
 from .engine import sqe_lite
@@ -151,11 +151,15 @@ async def lifespan(app):
     except Exception as e:
         print(f"[startup] admin bootstrap failed: {e}", flush=True)
     for _name, _db in (("commission retirement guard", commission.db), ("partner tables", partners.db), ("academy tables", academy.db),
-                       ("executive club tables", execclub.db)):   # additive; idempotent
+                       ("executive club tables", execclub.db), ("billing tables", credits.db)):   # additive; idempotent
         try:
             await asyncio.to_thread(lambda f=_db: f().close())
         except Exception as e:
             print(f"[startup] {_name} failed: {type(e).__name__}: {e}", flush=True)
+    try:                                   # paid users are members while their plan runs, and free after it expires
+        await asyncio.to_thread(credits.sync_member_tiers)
+    except Exception as e:
+        print(f"[startup] member tier sync failed: {type(e).__name__}: {e}", flush=True)
     tasks = await radar.background_loops() if os.environ.get("DRIVERLINE_RADAR", "1") != "0" else []
     if os.environ.get("DRIVERLINE_SIGNALS", "1") != "0":
         tasks.append(asyncio.create_task(signal_feed.signal_loop()))
@@ -218,6 +222,8 @@ routes = [
     *copy_plan.routes,
     *mt5_requests.routes,
     *inbox.routes,
+    *whatsapp.routes,
+    *whatsapp_admin.routes,
     *admin_alerts.routes,
     *recap.routes,
     *rewards.routes,

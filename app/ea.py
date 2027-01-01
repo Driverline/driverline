@@ -299,11 +299,11 @@ async def report(request):
     if not isinstance(acc, dict):
         raise HTTPException(422, "account is required")
     with closing(db()) as con:
-        r = con.execute("SELECT a.id, a.user_id, a.login, a.last_seen, u.blocked, u.tier FROM ea_accounts a JOIN users u ON u.id=a.user_id "
+        r = con.execute("SELECT a.id, a.user_id, a.login, a.last_seen, u.blocked, u.tier, u.paid_tier FROM ea_accounts a JOIN users u ON u.id=a.user_id "
                         "WHERE a.key_hash=?", (_hash(key),)).fetchone()
         if not r or r["blocked"]:
             raise HTTPException(401, "Invalid or revoked connection key")
-        if not credits.mt5_can_report({"id": r["user_id"], "tier": r["tier"]}):
+        if not credits.mt5_can_report({"id": r["user_id"], "tier": r["tier"], "paid_tier": r["paid_tier"]}):
             raise HTTPException(403, "The MT5 connection is part of Signals Pro. Renew it in the Billing tab.")
         uid, aid, now = r["user_id"], r["id"], time.time()
         if now - _last_report.get(aid, 0) < 3:
@@ -403,11 +403,11 @@ def _key_account(con, request):
     key = request.headers.get("x-driverline-key", "")
     if not key:
         raise HTTPException(401, "Missing connection key")
-    r = con.execute("SELECT a.id, a.user_id, u.blocked, u.tier FROM ea_accounts a JOIN users u ON u.id=a.user_id "
+    r = con.execute("SELECT a.id, a.user_id, u.blocked, u.tier, u.paid_tier FROM ea_accounts a JOIN users u ON u.id=a.user_id "
                     "WHERE a.key_hash=?", (_hash(key),)).fetchone()
     if not r or r["blocked"]:
         raise HTTPException(401, "Invalid or revoked connection key")
-    if not credits.mt5_allowed({"id": r["user_id"], "tier": r["tier"]}):
+    if not credits.mt5_allowed({"id": r["user_id"], "tier": r["tier"], "paid_tier": r["paid_tier"]}):
         raise HTTPException(403, "The MT5 connection is part of Signals Pro. Renew it in the Billing tab.")
     return r["id"], r["user_id"]
 

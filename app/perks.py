@@ -132,8 +132,8 @@ def sync(uid: int) -> bool:
     if not grants_on():
         return False
     with closing(auth.db()) as con:
-        u = con.execute("SELECT tier FROM users WHERE id=?", (uid,)).fetchone()
-    if not u or credits.grandfathered({"tier": u["tier"]}) or not _confirmed(uid):
+        u = con.execute("SELECT tier, paid_tier FROM users WHERE id=?", (uid,)).fetchone()
+    if not u or credits.grandfathered({"tier": u["tier"], "paid_tier": u["paid_tier"]}) or not _confirmed(uid):
         return False
     now = int(time.time())
     with closing(db()) as con:

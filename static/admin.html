@@ -37,6 +37,8 @@ function render(d){
   const n=el('div','mut');n.id='note';root.append(n);
   const s=el('div','card');s.append(el('h2','','Overview'),kv('Members',d.totals.users),kv('Paid (member)',d.totals.member),kv('Free',d.totals.free),kv('AI analyses used today',d.totals.ai_today),
     kv('Reset emails',d.mail_configured?'sending by email':'not set up: use "Reset link" below','mut'));root.append(s);
+  const dr=el('div','card');dr.append(el('h2','','Member directory'),el('p','mut','Every member email in one list, with a Copy button beside each email.'));
+  const dl=el('a','','Open Directory');dl.href='/admin-directory.html';dl.style.cssText='display:block;text-align:center;padding:13px 14px;border-radius:12px;background:var(--grad);color:#02122c;font-weight:700;text-decoration:none;margin-top:8px';dr.append(dl);root.append(dr);
   const lb=el('div','card');lb.id='linkbox';lb.hidden=true;root.append(lb);
   const gr=el('div','card');gr.append(el('h2','','Growth: which ads bring members'));const grb=el('div');gr.append(grb);root.append(gr);loadGrowth(grb);
   const pt=el('div','card');pt.append(el('h2','','Partner tags: who is really tagged to you'));const ptb=el('div');pt.append(ptb);root.append(pt);loadPartner(ptb);
