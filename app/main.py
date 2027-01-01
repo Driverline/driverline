@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -146,6 +147,12 @@ async def radar_view(request):
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
+    # A larger worker pool: blocking database work runs in threads (asyncio.to_thread), so it never blocks the main loop
+    # and `/healthz` answers fast even when several MT5 programs poll at the same time.
+    try:
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=24, thread_name_prefix="dl"))
+    except Exception as e:
+        print(f"[startup] worker pool setup failed: {type(e).__name__}", flush=True)
     try:
         auth.bootstrap_admin()
     except Exception as e:
