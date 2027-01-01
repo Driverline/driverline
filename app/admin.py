@@ -65,6 +65,16 @@ async def directory(request):
     with closing(auth.db()) as con:
         users = [dict(r) for r in con.execute(
             "SELECT id,email,tier,blocked,created_at FROM users ORDER BY lower(email), id").fetchall()]
+    connected = {}
+    try:                                       # MT5 accounts that have reported at least once (login is set by the EA)
+        from . import ea
+        with closing(ea.db()) as con:
+            for r in con.execute("SELECT user_id,label,login FROM ea_accounts WHERE login IS NOT NULL AND login<>'' ORDER BY id").fetchall():
+                connected.setdefault(r["user_id"], []).append({"label": r["label"], "login": r["login"]})
+    except Exception as e:
+        print(f"[directory] MT5 accounts unreadable: {type(e).__name__}", flush=True)
+    for u in users:
+        u["mt5"] = connected.get(u["id"], [])
     return JSONResponse({"me": me["email"], "users": users, "count": len(users)})
 
 
