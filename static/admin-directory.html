@@ -37,15 +37,19 @@ async function copy(text,btn){
 }
 function draw(){
   const root=$('root'),q=($('q')?$('q').value:'').trim().toLowerCase();
-  const list=ALL.filter(u=>!q||u.email.toLowerCase().includes(q)||u.tier.includes(q));
+  const mt5=u=>u.mt5||[];
+  const hay=u=>[u.email,u.tier,u.blocked?'blocked':'',mt5(u).length?'mt5 connected':'',
+    ...mt5(u).map(a=>a.login+' '+a.label)].join(' ').toLowerCase();
+  const list=ALL.filter(u=>!q||hay(u).includes(q));
   const box=$('list');box.textContent='';
   $('count').textContent=list.length+' of '+ALL.length+' emails';
-  if(!list.length){box.append(Object.assign(document.createElement('div'),{className:'mut',textContent:'No email matches that search.'}));return}
+  if(!list.length){box.append(Object.assign(document.createElement('div'),{className:'mut',textContent:'No member matches that search.'}));return}
   list.forEach(u=>{
     const row=document.createElement('div');row.className='row';
     const em=document.createElement('div');em.className='em';
     em.append(document.createTextNode(u.email));
-    const sub=document.createElement('div');sub.className='mut';sub.textContent=u.tier+(u.blocked?' · blocked':'');
+    const sub=document.createElement('div');sub.className='mut';
+    sub.textContent=u.tier+(u.blocked?' · blocked':'')+(mt5(u).length?' · MT5 connected: '+mt5(u).map(a=>a.login+(a.label?' ('+a.label+')':'')).join(', '):'');
     em.append(sub);
     const b=document.createElement('button');b.type='button';b.textContent='Copy';
     b.onclick=()=>copy(u.email,b);
@@ -60,8 +64,8 @@ async function load(){
     const c=document.createElement('div');c.className='card';
     const h=document.createElement('h2');h.textContent='Member emails';
     const info=document.createElement('div');info.className='mut';
-    info.textContent='Every TradeLens account email. Tap Copy beside an email to copy it.';
-    const inp=document.createElement('input');inp.id='q';inp.type='search';inp.placeholder='Search email or status';inp.autocomplete='off';
+    info.textContent='Every TradeLens account email. Tap Copy beside an email to copy it. Search by email, status, MT5 connected, or an MT5 login.';
+    const inp=document.createElement('input');inp.id='q';inp.type='search';inp.placeholder='Search email, status or MT5 account';inp.autocomplete='off';
     inp.oninput=draw;
     const bar=document.createElement('div');bar.className='bar';
     const cnt=document.createElement('div');cnt.id='count';cnt.className='mut';cnt.style.flex='1';
