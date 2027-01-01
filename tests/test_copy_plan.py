@@ -155,7 +155,7 @@ class CatalogTests(Base):
     def test_the_copy_plan_and_who_includes_copy_trading(self):
         c = credits.CATALOG
         self.assertEqual((c["copy"]["usd"], c["copy"]["days"], c["copy"]["signals"], c["copy"]["notify"], c["copy"]["mt5"], c["copy"]["copy"]),
-                         (15, 30, 0, False, True, True))
+                         (37.5, 30, 0, False, True, True))
         self.assertTrue(c["pro"]["copy"])
         self.assertFalse(c["plus"].get("copy"))
         self.assertTrue(c["plus"]["copy_ib"])
@@ -166,7 +166,7 @@ class CatalogTests(Base):
         u, _ = U()
         with closing(credits.db()) as c:
             oid = c.insert("INSERT INTO billing_orders(user_id,product,method,amount_usd,currency,ref,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                           (u, "copy", "trc20", 15, "USD", f"T{u}", "pending", int(time.time())))
+                           (u, "copy", "trc20", 37.5, "USD", f"T{u}", "pending", int(time.time())))
             self.assertTrue(credits.grant_product(c, u, "copy", oid, f"T{u}"))
             c.commit()
         self.assertEqual(bal(u), 0)
@@ -174,7 +174,7 @@ class CatalogTests(Base):
         self.assertEqual(ent({"id": u, "tier": "free"}, "copy"), True)
         shop = cl(u).get("/api/billing").json()
         row = next(p for p in shop["catalog"] if p["key"] == "copy")
-        self.assertEqual((row["usd"], row["signals"], row["copy"], row["mt5"], row["notify"]), (15.0, 0, True, True, False))
+        self.assertEqual((row["usd"], row["signals"], row["copy"], row["mt5"], row["notify"]), (37.5, 0, True, True, False))
         self.assertTrue(next(p for p in shop["catalog"] if p["key"] == "plus")["copy_ib"])
 
 

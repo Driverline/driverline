@@ -15,6 +15,7 @@
       partnerTab();
       autoTab();
       optionsTab();
+      execTab();
       window.dlWallet();
       window.dlBadge()}catch(x){}
   };
@@ -97,6 +98,13 @@
       if(location.pathname==='/options.html')a.className='on';
       const m=n.querySelector('[data-auto]')||n.querySelector('a[href="/mt5.html"]');if(m)m.after(a);else n.append(a)}catch(x){}
   }
+  async function execTab(){          // the Executive Club tab appears only where the server says the programme is open to this account
+    try{const r=await f('/api/execclub');if(!r.ok)return;
+      const n=document.querySelector('nav.tabs');if(!n||n.querySelector('[data-exec]'))return;
+      const a=document.createElement('a');a.href='/executive.html';a.textContent='Executive Club';a.dataset.exec='1';
+      if(/^\/executive/.test(location.pathname))a.className='on';
+      const m=n.querySelector('a[href="/mt5.html"]');if(m)m.after(a);else n.append(a)}catch(x){}
+  }
   function adminTab(){
     const n=document.querySelector('nav.tabs');if(!n||n.querySelector('[data-admin]'))return;
     const a=document.createElement('a');a.href='/admin.html';a.textContent='Admin';a.dataset.admin='1';
@@ -109,6 +117,8 @@
     if(location.pathname==='/admin-partners.html')q.className='on';n.append(q);
     const w=document.createElement('a');w.href='/admin-rewards.html';w.textContent='Rewards';w.dataset.admin='1';
     if(location.pathname==='/admin-rewards.html')w.className='on';n.append(w);
+    const x=document.createElement('a');x.href='/admin-executive.html';x.textContent='Executive';x.dataset.admin='1';
+    if(location.pathname==='/admin-executive.html')x.className='on';n.append(x);
   }
   // The tab bar stays at the top while the page scrolls (see theme.css). Keep the current page's tab in view inside the bar.
   function showActiveTab(){

@@ -10,9 +10,10 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options
+from . import academy, admin, admin_alerts, auth, credits, deriv_login, deriv_trade, ea, journal, push, radar, signal_feed, track, partner, perks, chat, nowpay, naira, wallet, expiry_reminders, rewards, commission, prizes, partners, pending_orders, tg_bot, connect, connect_controls, copy_trading, copy_plan, autotrade, price_alerts, mt5_requests, inbox, recap, deriv_options, simulator_sso, execclub, execclub_billing, execclub_events, execclub_mt5
 from .engine import jobs as engine_jobs
 from .engine import signals_service as engine_signals
+from .engine import sqe_lite
 from .config import INSTRUMENTS, market
 from .deriv import fetch_candles, fetch_active_symbols
 from .indicators import analyze_all
@@ -149,7 +150,8 @@ async def lifespan(app):
         auth.bootstrap_admin()
     except Exception as e:
         print(f"[startup] admin bootstrap failed: {e}", flush=True)
-    for _name, _db in (("commission retirement guard", commission.db), ("partner tables", partners.db)):   # additive; idempotent
+    for _name, _db in (("commission retirement guard", commission.db), ("partner tables", partners.db), ("academy tables", academy.db),
+                       ("executive club tables", execclub.db)):   # additive; idempotent
         try:
             await asyncio.to_thread(lambda f=_db: f().close())
         except Exception as e:
@@ -161,6 +163,8 @@ async def lifespan(app):
         tasks.append(asyncio.create_task(price_alerts.alert_loop()))
     if engine_signals.enabled():           # shadow signals for validated research models only; off unless DRIVERLINE_ENGINE_SHADOW=1
         tasks.append(asyncio.create_task(engine_signals.engine_loop()))
+    if sqe_lite.enabled():                 # SQE-Lite tick recorder: only when DRIVERLINE_SQE_LITE=1 (engine/sqe_lite.py); research only
+        tasks.append(asyncio.create_task(engine_jobs.sqe_loop()))
     if os.environ.get("NOWPAYMENTS_API_KEY"):   # re-checks open crypto orders with NOWPayments, so a lost notification only delays
         tasks.append(asyncio.create_task(nowpay.reconcile_loop()))
     if expiry_reminders.enabled():         # reminders 3 days and 1 day before a plan ends, and a notice when it has ended (expiry_reminders.py)
@@ -219,7 +223,13 @@ routes = [
     *rewards.routes,
     *commission.routes,
     *partners.routes,
+    *academy.routes,
+    *simulator_sso.routes,
     *prizes.routes,
+    *execclub.routes,
+    *execclub_billing.routes,
+    *execclub_events.routes,
+    *execclub_mt5.routes,
     Mount("/", app=StaticFiles(directory=str(STATIC_DIR), html=True), name="static"),
 ]
 

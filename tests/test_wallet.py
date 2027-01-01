@@ -134,13 +134,13 @@ class W(unittest.TestCase):
         fund(self.uid, 40)
         r = self.c.post("/api/wallet/pay", json={"product": "copy", "accepted": True})
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["balance_usd"], 25.0)
-        self.assertEqual(wallet_cents(self.uid), 2500)
+        self.assertEqual(r.json()["balance_usd"], 2.5)
+        self.assertEqual(wallet_cents(self.uid), 250)
         self.assertEqual(len(sql("SELECT 1 FROM billing_subs WHERE user_id=? AND plan='copy' AND ends_at>strftime('%s','now')", self.uid)), 1)
         o = sql("SELECT method, status, amount_usd FROM billing_orders WHERE user_id=? AND product='copy'", self.uid)
-        self.assertEqual((o[0]["method"], o[0]["status"], o[0]["amount_usd"]), ("wallet", "approved", 15.0))
+        self.assertEqual((o[0]["method"], o[0]["status"], o[0]["amount_usd"]), ("wallet", "approved", 37.5))
         led = sql("SELECT delta_cents, kind FROM wallet_ledger WHERE user_id=? AND kind='purchase'", self.uid)
-        self.assertEqual([(x["delta_cents"], x["kind"]) for x in led], [(-1500, "purchase")])
+        self.assertEqual([(x["delta_cents"], x["kind"]) for x in led], [(-3750, "purchase")])
         self.assertTrue(any(x["label"] == "Purchase" for x in self.c.get("/api/billing").json()["wallet"]["ledger"]))
 
     def test_not_enough_money_changes_nothing(self):
@@ -168,7 +168,7 @@ class W(unittest.TestCase):
         fund(self.uid, 100)
         self.assertEqual(self.c.post("/api/wallet/pay", json={"product": "copy", "accepted": True}).status_code, 200)
         self.assertEqual(self.c.post("/api/wallet/pay", json={"product": "copy", "accepted": True}).status_code, 429)
-        self.assertEqual(wallet_cents(self.uid), 8500)
+        self.assertEqual(wallet_cents(self.uid), 6250)
 
     def test_parallel_payments_can_never_overspend(self):
         fund(self.uid, 20)                                 # enough for one signals pack ($10) but the two requests are for different packs

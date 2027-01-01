@@ -349,7 +349,7 @@ def _reason_code(reason) -> str:
 def order_view(row, extra_balance=None) -> dict:
     """What the member's browser may see about an automatic order."""
     out = credits._order_public(row)
-    p = credits.CATALOG.get(row["product"], {})
+    p = credits.product_info(row["product"]) or {}
     live = row["status"] in OPEN
     out.update(network=network_label(str(credits._col(row, "pay_currency") or "") or None), asset="USDT",
                pay_amount=credits._col(row, "pay_amount"), actually_paid=credits._col(row, "actually_paid"),
@@ -395,7 +395,7 @@ def _fulfil(oid: int, source: str, p: dict) -> str:
     now = _now()
     with closing(credits.db()) as con:
         row = con.execute("SELECT * FROM billing_orders WHERE id=? AND method=?", (oid, AUTO)).fetchone()
-        if not row or row["product"] not in credits.CATALOG:
+        if not row or not credits.product_info(row["product"]):
             return "lost_race"
         paid = _f(p.get("actually_paid"))
         claim = ("UPDATE billing_orders SET status='approved', provider_status='finished', actually_paid=?, fulfilled_at=?, "
@@ -418,7 +418,7 @@ def _fulfil(oid: int, source: str, p: dict) -> str:
                    row["provider_payment_id"])
         con.commit()
         from . import admin_alerts
-        admin_alerts.payment(row["user_id"], (credits.CATALOG.get(row["product"]) or {}).get("label", row["product"]),
+        admin_alerts.payment(row["user_id"], (credits.product_info(row["product"]) or {}).get("label", row["product"]),
                              float(row["amount_usd"] or 0), "Crypto payment received", row["ref"])
         return "fulfilled"
 
@@ -573,7 +573,7 @@ async def create_order(request):
     product = d.get("product")
     if d.get("accepted") is not True:
         raise HTTPException(422, "Please accept the Terms, Refunds and Support policy to continue")
-    if product not in credits.CATALOG:
+    if product not in credits.CATALOG and product not in credits.EC_CATALOG and product != credits.CUSTOM_TOPUP:
         raise HTTPException(422, "Unknown product")
     credits.check_orderable(user, product)
     currency = str(d.get("currency") or pay_currency()).lower()
@@ -581,7 +581,8 @@ async def create_order(request):
         raise HTTPException(422, "Choose one of the offered networks")
     if _limited(f"create:{user['id']}", 6, 600):
         raise HTTPException(429, "Too many attempts. Please wait a few minutes.")
-    usd, now, label = credits._price_fields(user, product)["usd"], _now(), credits.CATALOG[product]["label"]
+    usd, now = credits._price_fields(user, product, d.get("amount_usd"))["usd"], _now()
+    label = (f"Wallet top-up ${int(usd):,}" if product == credits.CUSTOM_TOPUP else credits.product_info(product)["label"])
 
     def _prepare():
         with closing(credits.db()) as con:
@@ -845,7 +846,7 @@ async def admin_resolve(request):
                 _event(con, oid, "admin", "resolved_reject", row["provider_status"], note, row["provider_payment_id"], admin_id=u["id"])
                 con.commit()
                 return
-            if row["product"] not in credits.CATALOG:
+            if not credits.product_info(row["product"]):
                 raise HTTPException(409, "This order's product no longer exists")
             cur = con.execute("UPDATE billing_orders SET status='approved', note=?, fulfilled_at=?, decided_at=?, decided_by=?, updated_at=? "
                               "WHERE id=? AND status='review'", (note, now, now, u["id"], now, oid))

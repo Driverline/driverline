@@ -271,7 +271,15 @@ class FakeConnect:
     async def __aexit__(self, *a): return False
 
 
+_real_sleep = asyncio.sleep
+
+
+async def _fast_sleep(t, *a, **k):                      # the jobs pause between requests; the fake Deriv needs no pause
+    await _real_sleep(0)
+
+
 def _patch(listed):
+    asyncio.sleep = _fast_sleep
     ws = FakeWS(listed)
     jobs.websockets = type("W", (), {"connect": staticmethod(lambda *a, **k: FakeConnect(ws))})
     return ws
@@ -309,6 +317,314 @@ def test_ingest_validate_and_baselines_end_to_end():
     assert res["test_untouched"] and n_trials == len(RS.BASELINES) * len(RS.SPECS) * 2 and n_models >= len(RS.BASELINES)
     assert res["dataset"]["sha256"] == ds["sha256"]
     assert jobs._condense(res) and run["test_unlocked_at"] is None
+
+
+def test_volatility_symbols_and_other_timeframes_are_ingested_without_touching_m5():
+    _patch({"R_25": "Volatility 25 Index", "R_50": "Volatility 50 Index", "R_75": "Volatility 75 Index"})
+    _run(jobs.probe_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='probe' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    for code in ("R_25", "R_50", "R_75"):
+        assert r["symbols"][code]["listed"] and r["symbols"][code]["expected_code"]
+        assert set(r["symbols"][code]["depth"]) == {"D1", "H4", "H1", "M5", "M1"}
+    _run(jobs.ingest_job("R_50", 300, 5, jobs.TFS["H1"]))                  # tick days are ignored away from M5
+    h1 = store.latest_dataset("R_50", 3600)
+    assert h1 and h1["row_count"] >= 1000 and h1["status"] in ("valid", "warn") and store.latest_dataset("R_50", 300) is None
+    _run(jobs.ingest_job("R_50", 300, 0, jobs.TFS["D1"]))
+    d1 = store.latest_dataset("R_50", 86400)
+    assert d1 and d1["row_count"] >= 100 and d1["status"] != "invalid"
+    assert all(r["epoch"] % 86400 == 0 for r in store.load_candles("R_50", 86400))
+    _run(jobs.ingest_job("R_50", 20, 0))                                    # the default is still M5
+    assert store.latest_dataset("R_50", 300)["row_count"] >= 5000
+    n_h1 = len(store.load_candles("R_50", 3600))
+    _run(jobs.validate_job("R_50", jobs.TFS["H1"]))                         # validating H1 leaves the other series alone
+    assert len(store.load_candles("R_50", 3600)) == n_h1 and len(store.load_candles("R_50", 300)) >= 5000
+
+
+def test_ingest_api_checks_the_timeframe_and_ranges():
+    import app.engine.jobs as J
+    assert J._tf({}) == 300 and J._tf({"tf": "h4"}) == 14400 and J._tf({"tf": "D1"}) == 86400
+    raised = False
+    try:
+        J._tf({"tf": "M7"})
+    except Exception:
+        raised = True
+    assert raised
+
+
+def test_batch_download_stores_every_pair_and_survives_a_failure():
+    _patch({"R_25": "Volatility 25 Index", "R_75": "Volatility 75 Index"})
+    _run(jobs.ingest_batch_job(["R_25", "NOPE", "R_75"], ["H4", "D1"], 60))
+    for sym in ("R_25", "R_75"):
+        for tf in (14400, 86400):
+            ds = store.latest_dataset(sym, tf)
+            assert ds and ds["row_count"] >= 40 and ds["status"] != "invalid"
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='ingest_batch' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    assert r["ok"] == 4 and r["failed"] == 2 and "not on Deriv" in [i for i in r["items"] if i["symbol"] == "NOPE"][0]["error"]
+
+
+def test_batch_uses_one_connection_and_recovers_from_a_refused_one():
+    ws = _patch({"R_25": "Volatility 25 Index", "R_50": "Volatility 50 Index"})
+    calls = []
+
+    def connect(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("server rejected WebSocket connection: HTTP 429")
+        return FakeConnect(ws)
+    jobs.websockets = type("W", (), {"connect": staticmethod(connect)})
+    _run(jobs.ingest_batch_job(["R_25", "R_50"], ["H4", "H1", "D1"], 40))
+    assert len(calls) == 2                                   # one refused, then ONE connection for all six downloads
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='ingest_batch' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    assert r["ok"] == 6 and r["failed"] == 0 and all("error" not in i for i in r["items"])
+
+
+def test_multi_timeframe_study_job_runs_on_stored_candles():
+    rnd = random.Random(7)
+    t0 = 1_760_000_000 // 14400 * 14400
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, h1 = 1000.0, []
+        for i in range(8800):
+            o = p
+            p = o + rnd.gauss(0.03, 0.4)
+            h1.append({"epoch": t0 + i * 3600, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        h4 = [{"epoch": g[0]["epoch"], "open": g[0]["open"], "high": max(x["high"] for x in g), "low": min(x["low"] for x in g),
+               "close": g[-1]["close"]} for g in (h1[i:i + 4] for i in range(0, 8800 - 3, 4))]
+        if sym != "stpRNG":
+            store.upsert_candles(sym, 3600, h1)
+            _validate_with(sym, 3600)
+        else:
+            store.upsert_candles(sym, 3600, h1)
+        store.upsert_candles(sym, 14400, h4)
+        _validate_with(sym, 14400)
+    try:
+        _run(jobs.mtf_job())
+        assert False, "stpRNG H1 was never validated, so the study must refuse to run"
+    except RuntimeError as e:
+        assert "stpRNG H1" in str(e)
+    _validate_with("stpRNG", 3600)
+    _run(jobs.mtf_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='mtf' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:mtf_zigzag_fractal'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in res["bounds"] and set(res["results"]) >= {"R_25", "R_50", "R_75", "stpRNG", "POOLED_R"}
+    c = jobs.condense_mtf(res)
+    assert c["verdict"] and any(x["variant"] == "V1" for x in c["lines"]) and len(c["test_a"]) == 4
+    store.upsert_candles("R_25", 14400, [{"epoch": t0 + 14400 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])   # data changed after validation
+    try:
+        _run(jobs.mtf_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+
+
+def test_ema_crossover_study_job_runs_on_stored_candles():
+    with __import__("contextlib").closing(store.db()) as con:   # earlier tests leave M5/M1 candles behind
+        con.execute("DELETE FROM market_candles WHERE tf IN (60, 300)")
+        con.execute("DELETE FROM research_datasets WHERE tf IN (60, 300)")
+        con.commit()
+    rnd = random.Random(11)
+    t0 = 1_760_000_000 // 14400 * 14400
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, h1 = 1000.0, []
+        for i in range(8800):
+            o = p
+            p = o + rnd.gauss(0, 0.4)
+            h1.append({"epoch": t0 + i * 3600, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        h4 = [{"epoch": g[0]["epoch"], "open": g[0]["open"], "high": max(x["high"] for x in g), "low": min(x["low"] for x in g),
+               "close": g[-1]["close"]} for g in (h1[i:i + 4] for i in range(0, 8800 - 3, 4))]
+        store.upsert_candles(sym, 3600, h1)
+        _validate_with(sym, 3600)
+        store.upsert_candles(sym, 14400, h4)
+        _validate_with(sym, 14400)
+    _run(jobs.xover_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='xover' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:ema_crossover'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in json.dumps(res["configs"]["A_H1"]["bounds"]).lower().replace("untouched", "")
+    c = jobs.condense_xover(res)
+    assert c["verdict"] and any(x["config"] == "A_H1" for x in c["rows"])
+    assert any("M5" in k or "M1" in k for k in (c["missing"] or {}))
+    store.upsert_candles("R_25", 14400, [{"epoch": t0 + 14400 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])
+    try:
+        _run(jobs.xover_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+
+
+def test_zigzag_ema_meeting_study_job_runs_on_stored_m5():
+    with __import__("contextlib").closing(store.db()) as con:   # earlier tests leave M5/M1 candles behind
+        con.execute("DELETE FROM market_candles WHERE tf IN (60, 300)")
+        con.execute("DELETE FROM research_datasets WHERE tf IN (60, 300)")
+        con.commit()
+    rnd = random.Random(23)
+    t0 = 1_760_000_000 // 300 * 300
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, m5 = 1000.0, []
+        for i in range(6000):
+            o = p
+            p = o + rnd.gauss(0, 0.4)
+            m5.append({"epoch": t0 + i * 300, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        store.upsert_candles(sym, 300, m5)
+        _validate_with(sym, 300)
+    _run(jobs.meet_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='meet' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:zigzag_ema_meeting'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in json.dumps(res["bounds"]).lower().replace("untouched", "")
+    c = jobs.condense_meet(res)
+    assert c["verdict"] and any(x["group"] == "R_50" and x["cell"] == "MEET0|E1" for x in c["rows"])
+    json.dumps(c)
+    store.upsert_candles("R_25", 300, [{"epoch": t0 + 300 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])
+    try:
+        _run(jobs.meet_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+
+
+def test_pivot_anticipation_study_job_runs_on_stored_m5():
+    with __import__("contextlib").closing(store.db()) as con:   # earlier tests leave M5/M1 candles behind
+        con.execute("DELETE FROM market_candles WHERE tf IN (60, 300)")
+        con.execute("DELETE FROM research_datasets WHERE tf IN (60, 300)")
+        con.commit()
+    rnd = random.Random(29)
+    t0 = 1_760_000_000 // 300 * 300
+    for sym in ("R_25", "R_50", "R_75", "stpRNG"):
+        p, m5 = 1000.0, []
+        for i in range(6000):
+            o = p
+            p = o + rnd.gauss(0, 0.4)
+            m5.append({"epoch": t0 + i * 300, "open": round(o, 4), "high": round(max(o, p) + abs(rnd.gauss(0, 0.13)), 4),
+                       "low": round(min(o, p) - abs(rnd.gauss(0, 0.13)), 4), "close": round(p, 4)})
+        store.upsert_candles(sym, 300, m5)
+        _validate_with(sym, 300)
+    _run(jobs.antic_job())
+    with __import__("contextlib").closing(store.db()) as con:
+        row = con.execute("SELECT result FROM research_runs WHERE kind='antic' AND status='done' ORDER BY id DESC LIMIT 1").fetchone()
+        assert con.execute("SELECT COUNT(*) c FROM model_versions WHERE name='hypothesis:pivot_anticipation'").fetchone()["c"] == 1
+    res = json.loads(row["result"])
+    assert "test" not in json.dumps(res["bounds"]).lower().replace("untouched", "")
+    c = jobs.condense_antic(res)
+    assert c["verdict"] and any(x["group"] == "R_50" and x["name"] == "RSI14" for x in c["rows"])
+    json.dumps(c)
+    store.upsert_candles("R_25", 300, [{"epoch": t0 + 300 * 5, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}])
+    try:
+        _run(jobs.antic_job())
+        assert False
+    except RuntimeError as e:
+        assert "changed since" in str(e)
+    with __import__("contextlib").closing(store.db()) as con:   # leave no M5 candles for the tests that run after this one
+        con.execute("DELETE FROM market_candles WHERE tf IN (60, 300)")
+        con.execute("DELETE FROM research_datasets WHERE tf IN (60, 300)")
+        con.commit()
+
+
+def test_sqe_lite_records_ticks_resumes_and_respects_its_cap():
+    from app.engine import sqe_lite as SQ
+    with __import__("contextlib").closing(SQ.db()) as con:
+        con.execute("DELETE FROM sqe_tick_chunks")
+        con.execute("DELETE FROM sqe_collect_log")
+        con.commit()
+    _patch({"stpRNG": "Step Index"})
+    _run(jobs.sqe_job(["stpRNG", "NOT_LISTED"]))
+    c = SQ.coverage("stpRNG")
+    assert 86000 <= c["ticks"] <= 86500 and c["missing_hours"] == 0 and c["last_collect"]["status"] == "ok"
+    assert SQ.coverage("NOT_LISTED")["ticks"] == 0
+    first_last = SQ.latest_epoch("stpRNG")
+    time.sleep(1.1)
+    _run(jobs.sqe_job(["stpRNG"]))                                   # resumes after the last stored tick instead of downloading it all again
+    c2 = SQ.coverage("stpRNG")
+    assert c2["last_collect"]["requested_from"] == first_last + 1 and c2["ticks"] >= c["ticks"]
+    assert c2["last_collect"]["ticks"] < 100
+    summ = SQ.summary()
+    assert summ["enabled"] is False and summ["stored_mb"] > 0 and any(x["symbol"] == "stpRNG" for x in summ["symbols"])
+    json.dumps(summ)
+    os.environ["DRIVERLINE_SQE_MAX_MB"] = "0.001"
+    try:
+        n = SQ.coverage("stpRNG")["ticks"]
+        _run(jobs.sqe_job(["stpRNG"]))
+        assert SQ.coverage("stpRNG")["ticks"] == n                  # over the cap: nothing more is recorded
+    finally:
+        os.environ.pop("DRIVERLINE_SQE_MAX_MB", None)
+
+
+def _validate_with(sym, tf):
+    _run(jobs.validate_job(sym, tf))
+
+
+def test_long_download_waits_out_the_rate_limit_and_keeps_its_pages():
+    ws = _patch({"R_25": "Volatility 25 Index"})
+    real_send, n = ws.send, [0]
+
+    async def flaky(raw):
+        if json.loads(raw).get("style") == "candles":
+            n[0] += 1
+            if n[0] in (2, 4):
+                ws.queue.append({"error": {"message": "You have reached the rate limit for ticks_history_expensive."}})
+                return
+        await real_send(raw)
+    ws.send = flaky
+    _run(jobs.ingest_job("R_25", 7, 0, 300))
+    assert n[0] == 5                                          # three pages plus two refused and repeated requests
+    rows = store.load_candles("R_25", 300)
+    assert len(rows) >= 1900 and [r["epoch"] for r in rows] == sorted({r["epoch"] for r in rows})
+
+
+def test_a_first_candle_that_starts_mid_bar_is_dropped_not_stored():
+    ws = _patch({"R_25": "Volatility 25 Index"})
+    real_send = ws.send
+
+    async def odd(raw):
+        await real_send(raw)
+        if json.loads(raw).get("style") == "candles" and json.loads(raw)["end"] == "latest":
+            pass
+    ws.send = odd
+    real_recv = ws.recv
+
+    async def recv():
+        r = json.loads(await real_recv())
+        if "candles" in r and r["candles"] and r["candles"][0]["epoch"] % 300 == 0 and not getattr(ws, "done", False):
+            ws.done = True
+            r["candles"][0]["epoch"] -= 0                    # keep the page; the oldest page's first candle is made odd below
+        if "candles" in r and r["candles"] and len(r["candles"]) < 1000:
+            r["candles"][0]["epoch"] += 5
+        return json.dumps(r)
+    ws.recv = recv
+    _run(jobs.ingest_job("R_25", 7, 0, 300))
+    rows = store.load_candles("R_25", 300)
+    assert rows and all(r["epoch"] % 300 == 0 for r in rows)
+    assert store.latest_dataset("R_25", 300)["status"] != "invalid"
+
+
+def test_batch_accepts_per_timeframe_days_and_waits_out_deriv_rate_limits():
+    _patch({"R_25": "Volatility 25 Index"})
+    real, calls = jobs._ingest_on, []
+
+    async def flaky(ws, symbol, days, tick_days, tf):
+        calls.append((symbol, tf, days))
+        if len(calls) == 1:
+            raise RuntimeError("Deriv API error: You have reached the rate limit for ticks_history_expensive.")
+        return await real(ws, symbol, days, tick_days, tf)
+    jobs._ingest_on = flaky
+    try:
+        _run(jobs.ingest_batch_job(["R_25"], [("M5", 10), ("M1", 3)]))
+    finally:
+        jobs._ingest_on = real
+    assert calls[0][1:] == (300, 10) and calls[1][1:] == (300, 10) and calls[2][1:] == (60, 3)     # the limited pair is retried
+    assert store.latest_dataset("R_25", 300)["row_count"] >= 2000 and store.latest_dataset("R_25", 60)["row_count"] >= 3000
+    with __import__("contextlib").closing(store.db()) as con:
+        r = json.loads(con.execute("SELECT result FROM research_runs WHERE kind='ingest_batch' ORDER BY id DESC LIMIT 1").fetchone()["result"])
+    assert r["ok"] == 2 and r["failed"] == 0 and [i["days"] for i in r["items"]] == [10, 3]
 
 
 def test_unknown_symbol_is_refused_and_invalid_data_blocks_research():

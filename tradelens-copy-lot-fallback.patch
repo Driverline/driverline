@@ -1,0 +1,180 @@
+diff --git a/app/copy_trading.py b/app/copy_trading.py
+index 7a621a1..3d626d4 100644
+--- a/app/copy_trading.py
++++ b/app/copy_trading.py
+@@ -17,6 +17,7 @@ Design (see docs/COPY_TRADING.md):
+ Every public function here is called from ea.py inside try/except, so a bug in copy trading can never stop MT5 reporting or polling."""
+ import json
+ import math
++import os
+ import time
+ from contextlib import closing
+ 
+@@ -35,6 +36,7 @@ AUTO_MAX_PER_DAY = 40    # safety brake: at most this many automatic copies per
+ SUB_MAX_DAYS = 366
+ MODES = ("fixed", "risk", "mirror")      # mirror = risk the same percentage of balance as the team's trade (the default for members switched on automatically)
+ OPEN_STATES = ("waiting", "sent", "open")
++LOT_FALLBACK = os.environ.get("DRIVERLINE_COPY_LOT_FALLBACK", "1") != "0"   # set to 0 on Render to go back to skipping those trades
+ _f = ea._f
+ 
+ 
+@@ -44,8 +46,18 @@ def _dec(step: float) -> int:
+     return len(t.split(".")[1]) if "." in t else 0
+ 
+ 
+-def size(spec: dict, balance: float, sl_dist: float, mode: str, fixed_lots, risk_pct, cap_pct, master_risk=None):
+-    """(lots, risk_pct_of_balance, reason). lots is None when the trade must NOT be placed; reason says why.
++def size(*a, **k):
++    """(lots, risk_pct_of_balance, reason): see size_ex."""
++    return size_ex(*a, **k)[:3]
++
++
++def size_ex(spec: dict, balance: float, sl_dist: float, mode: str, fixed_lots, risk_pct, cap_pct, master_risk=None, master_lots=None):
++    """(lots, risk_pct_of_balance, reason, note). note is non-empty only when the lot fallback below was used.
++    LOT FALLBACK (mirror mode only): when a small master account risks a big PERCENTAGE of itself (say 40% for 4 lots), matching that percentage on a
++    bigger member account would breach the member's limit and the trade used to be skipped. If the member took the master's own lot size instead,
++    that trade may risk only a small share of THEIR balance, so when the lot the master traded (master_lots) fits the member's own limit, it is used.
++    The member's limit is still checked against the member's own contract details; nothing above the limit is ever traded.
++    lots is None when the trade must NOT be placed; reason says why.
+     fixed: the member's fixed lot, or the symbol's minimum lot when none is set. risk: lots so the stop loss risks risk_pct of balance.
+     cap_pct: the member's own limit per trade: a lot that would risk more than it is never traded.
+     mirror: the lot that risks the same % of THIS balance as the team's trade did; when that is below the broker's smallest lot, the smallest lot is
+@@ -53,13 +65,13 @@ def size(spec: dict, balance: float, sl_dist: float, mode: str, fixed_lots, risk
+     unit = unit_per_lot(spec)
+     vmin, vstep, vmax = _f(spec.get("vol_min")), _f(spec.get("vol_step")), _f(spec.get("vol_max"))
+     if not (unit > 0 and vmin > 0 and vstep > 0 and sl_dist > 0):
+-        return None, None, "Contract details for this symbol are missing from your MT5, so the risk cannot be worked out"
++        return None, None, "Contract details for this symbol are missing from your MT5, so the risk cannot be worked out", ""
+     if not balance > 0:
+-        return None, None, "Your account balance is not known yet"
++        return None, None, "Your account balance is not known yet", ""
+     per_lot = sl_dist * unit
+     if mode == "mirror":                 # the same share of THIS balance as the team's trade risked of its own: a $10 account trades a tenth of a $100 account
+         if not (master_risk and master_risk > 0):
+-            return None, None, "The size of the team's trade could not be worked out, so it was not copied"
++            return None, None, "The size of the team's trade could not be worked out, so it was not copied", ""
+         want = balance * master_risk / 100.0 / per_lot
+         lots = math.floor(want / vstep + 1e-9) * vstep
+         if lots < vmin:                  # a small account cannot match the team's share exactly: the broker's smallest lot is used if it still fits the member's OWN limit (checked below)
+@@ -68,7 +80,7 @@ def size(spec: dict, balance: float, sl_dist: float, mode: str, fixed_lots, risk
+         want = balance * _f(risk_pct) / 100.0 / per_lot
+         lots = math.floor(want / vstep + 1e-9) * vstep
+         if lots < vmin:
+-            return None, None, f"Even the minimum lot ({vmin:g}) risks more than your {_f(risk_pct):g}% for this trade"
++            return None, None, f"Even the minimum lot ({vmin:g}) risks more than your {_f(risk_pct):g}% for this trade", ""
+     else:
+         lots = _f(fixed_lots) if _f(fixed_lots) > 0 else vmin
+         lots = max(vmin, math.floor(lots / vstep + 1e-9) * vstep)
+@@ -77,8 +89,17 @@ def size(spec: dict, balance: float, sl_dist: float, mode: str, fixed_lots, risk
+     lots = round(lots, max(_dec(vstep), 2))
+     pct = lots * per_lot / balance * 100.0
+     if cap_pct and pct > cap_pct + 1e-9:
+-        return None, round(pct, 2), f"Lot {lots:g} would risk {pct:.2f}% of your balance, above your {cap_pct:g}% limit, so it was not traded"
+-    return lots, round(pct, 2), ""
++        if mode == "mirror" and LOT_FALLBACK and _f(master_lots) > 0:
++            fl = max(vmin, math.floor(_f(master_lots) / vstep + 1e-9) * vstep)
++            if vmax > 0:
++                fl = min(fl, vmax)
++            fl = round(fl, max(_dec(vstep), 2))
++            fpct = fl * per_lot / balance * 100.0
++            if fpct <= cap_pct + 1e-9:
++                return fl, round(fpct, 2), "", (f"Copied at the team's own lot size ({fl:g}): matching the team's {_f(master_risk):g}% of its balance would be above your "
++                                                f"{cap_pct:g}% limit, but these lots risk only {fpct:.2f}% of yours")
++        return None, round(pct, 2), f"Lot {lots:g} would risk {pct:.2f}% of your balance, above your {cap_pct:g}% limit, so it was not traded", ""
++    return lots, round(pct, 2), "", ""
+ 
+ 
+ # ---------------------------------------------------------------- small helpers
+@@ -204,7 +225,7 @@ def dispatch(con, aid: int):
+     now = _now()
+     if _busy(con, aid, now):
+         return
+-    job = con.execute("SELECT j.*, f.status AS fstatus, f.open_price, f.sl, f.tp, f.master_risk_pct FROM copy_jobs j JOIN copy_flags f ON f.id=j.flag_id "
++    job = con.execute("SELECT j.*, f.status AS fstatus, f.open_price, f.sl, f.tp, f.master_risk_pct, f.master_lots FROM copy_jobs j JOIN copy_flags f ON f.id=j.flag_id "
+                       "WHERE j.account_id=? AND ((j.status='open' AND j.close_req=1 AND j.close_cmd IS NULL AND j.ticket IS NOT NULL) "
+                       "OR j.status='waiting') ORDER BY (j.status='waiting'), j.id LIMIT 1", (aid,)).fetchone()
+     if not job:
+@@ -256,7 +277,7 @@ def dispatch(con, aid: int):
+                     f"restart the EA or wait up to 30 minutes (EA version 1.57 and later notice it within seconds); copies already skipped are not placed late")
+     sd = abs(job["open_price"] - job["sl"])
+     cap = _f(mem["max_risk_pct"]) or _f(rules.get("max_risk_pct"))
+-    lots, pct, why = size(spec, _f(acc.get("balance")), sd, mem["mode"], mem["fixed_lots"], mem["risk_pct"], cap, job.get("master_risk_pct"))
++    lots, pct, why, fnote = size_ex(spec, _f(acc.get("balance")), sd, mem["mode"], mem["fixed_lots"], mem["risk_pct"], cap, job.get("master_risk_pct"), job.get("master_lots"))
+     if lots is None:
+         _set(con, job["id"], status="skipped", note=why, risk_pct=pct)
+         con.commit()
+@@ -265,7 +286,7 @@ def dispatch(con, aid: int):
+                "ref": job["open_price"], "maxdev": signal_feed.CFG["exec_max_dev_r"] * sd, "comment": f"TLC-{job['flag_id']}", "copy_job": job["id"]}
+     cid = con.insert("INSERT INTO ea_commands(user_id,account_id,kind,ticket,created_at,status,payload) VALUES(?,?,?,?,?,'pending',?)",
+                      (job["user_id"], aid, "open", None, now, json.dumps(payload)))
+-    _set(con, job["id"], status="sent", command_id=cid, lots=lots, risk_pct=pct, before=json.dumps(sorted(_tickets(st))), symbol=spec["symbol"])
++    _set(con, job["id"], status="sent", command_id=cid, lots=lots, risk_pct=pct, before=json.dumps(sorted(_tickets(st))), symbol=spec["symbol"], **({"note": fnote} if fnote else {}))
+     con.commit()
+ 
+ 
+diff --git a/tests/test_copy_mirror.py b/tests/test_copy_mirror.py
+index 0d012b0..a1eaae2 100644
+--- a/tests/test_copy_mirror.py
++++ b/tests/test_copy_mirror.py
+@@ -48,10 +48,38 @@ class Mirror(T.World, unittest.TestCase):
+         self.assertIn("limit", why)
+         self.assertIsNone(CT.size(T.SPEC, 1000, 0.0010, "mirror", None, None, 5.0, None)[0])
+ 
++    def test_a_small_master_risking_a_big_share_no_longer_blocks_a_bigger_member_who_can_afford_the_same_lots(self):
++        v50 = {"symbol": "Volatility 50 Index", "unit": 1.0, "vol_min": 4.0, "vol_step": 0.01, "vol_max": 3700.0, "tick_size": 0.0001, "tick_value": 0.0001}
++        # master $10 risks $4 (40%) with 4 lots; member $100 with a 10% limit: matching 40% would be refused, the same 4 lots risk 4%
++        lots, pct, why, note = CT.size_ex(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 4.0)
++        self.assertEqual(lots, 4.0, why)
++        self.assertAlmostEqual(pct, 4.0, 2)
++        self.assertIn("team's own lot size", note)
++        self.assertEqual(CT.size(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 4.0)[0], 4.0)
++        # the same lots would risk more than the member's limit: still skipped
++        lots, pct, why, note = CT.size_ex(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 40.0)
++        self.assertIsNone(lots)
++        self.assertEqual(note, "")
++        self.assertIn("10%", why)
++        # no recorded master lots (older flags): behaves exactly as before
++        self.assertIsNone(CT.size(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0)[0])
++        # a trade that already fits the limit by percentage is sized by percentage, no fallback note
++        lots, pct, why, note = CT.size_ex(v50, 100.0, 1.0, "mirror", None, None, 10.0, 4.0, 4.0)
++        self.assertEqual((lots, note), (4.0, ""))
++        # fixed and risk modes never use it
++        self.assertIsNone(CT.size(v50, 100.0, 1.0, "risk", None, 1.0, 1.0, 40.0, 4.0)[0])
++        # the switch: off restores the old behaviour
++        CT.LOT_FALLBACK = False
++        try:
++            self.assertIsNone(CT.size(v50, 100.0, 1.0, "mirror", None, None, 10.0, 40.0, 4.0)[0])
++        finally:
++            CT.LOT_FALLBACK = True
++
+     def test_the_flag_records_the_masters_risk_and_followers_are_sized_from_it(self):
+         big = self.member("big", 10000.0, cap=5)
+         mid = self.member("mid", 1000.0, cap=5)
+-        capped = self.member("capped", 10000.0)                                        # default 1% limit: must not take a 4% trade
++        capped = self.member("capped", 10000.0, cap=0.3)                               # 0.3% limit: neither 4% nor the team's own 0.4 lot (0.4%) fits
++        lotfb = self.member("lotfb", 10000.0)                                          # default 1% limit: 4% is refused, but the team's own 0.4 lot risks 0.4%
+         fid = self.flag(901).json()["id"]
+         f = q("SELECT master_lots, master_risk_pct FROM copy_flags WHERE id=?", fid)[0]
+         self.assertAlmostEqual(f["master_lots"], 0.4, 6)
+@@ -59,6 +87,8 @@ class Mirror(T.World, unittest.TestCase):
+         self.assertEqual(float(eapoll(big["k"]).json()["lots"]), 4.0)
+         self.assertEqual(float(eapoll(mid["k"]).json()["lots"]), 0.4)
+         self.assertEqual(eapoll(capped["k"]).json()["cmd"], "")
++        self.assertEqual(float(eapoll(lotfb["k"]).json()["lots"]), 0.4)
++        self.assertIn("team's own lot size", self.job(fid, lotfb)["note"])
+         j = self.job(fid, capped)
+         self.assertEqual(j["status"], "skipped")
+         self.assertEqual(q("SELECT COUNT(*) AS c FROM ea_commands WHERE account_id=? AND kind='open'", capped["a"])[0]["c"], 0)
+diff --git a/tests/test_copy_offer.py b/tests/test_copy_offer.py
+index aeb4410..0f62a00 100644
+--- a/tests/test_copy_offer.py
++++ b/tests/test_copy_offer.py
+@@ -12,6 +12,8 @@ from test_copy_trading import CT, cl, eapoll, eareport, pos, q, mk_user   # noqa
+ class Offer(T.World, unittest.TestCase):
+     def setUp(self):
+         super().setUp()
++        CT.LOT_FALLBACK = False                                            # these tests are about the percentage limit itself; the lot fallback has its own tests
++        self.addCleanup(setattr, CT, "LOT_FALLBACK", True)
+         eareport(self.km, "9000", [pos(901, volume=0.4)], 1000.0)          # 4% trade
+         self.f = self.follower("o", balance=10000.0, mode="mirror")
+ 

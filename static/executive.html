@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TradeLens Executive Club</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/auth.js"></script>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main>
+<nav class="ecnav"><a href="/executive.html" class="on">Overview</a><a href="/executive-billing.html">Billing &amp; statements</a><a href="/executive-mt5.html">MT5 accounts</a></nav>
+<div id="root"><div class="card"><span class="mut">Loading...</span></div></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function kv(k,v,c){const d=el('div','kv');d.append(el('span','',k),el('span',c||'',v));return d}
+async function api(path,method,body){
+  const r=await fetch(path,{method:method||'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){const det=d.detail;throw new Error(typeof det==='string'?det:(Array.isArray(det)?det.map(x=>x.msg||JSON.stringify(x)).join('; '):('HTTP '+r.status)))}
+  return d;
+}
+const date=t=>t?new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'-';
+const when=t=>t?new Date(t*1000).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'-';
+const usd=x=>x==null?'-':'$'+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+function copyBtn(text){const b=el('button','ghost','Copy');b.style.cssText='width:auto;padding:6px 12px';b.onclick=async()=>{try{await navigator.clipboard.writeText(text);b.textContent='Copied'}catch(e){prompt('Copy this:',text)}};return b}
+function linkLine(text,href){const a=el('a','',text);a.href=href;a.style.cssText='display:block;margin-top:8px;color:var(--gold2)';return a}
+const STATUS={applied:'Application received. TradeLens will review it.',approved:'Approved. Pay the registration fee to activate your membership.',
+  active:'Active',suspended:'Suspended',ended:'Ended',rejected:'Not accepted',expired:'Registration cover has expired'};
+const NEED={membership_terms:'Required to apply',risk_disclosure:'Required to apply',mt5_authorization:'Required to link an MT5 account',
+  fee_billing:'Required for the quarterly fee (Option A)',profit_share:'Required for profit sharing (Option B)',events_terms:'Required for events'};
+const APP={applied:'Application sent',approved:'Place confirmed',declined:'Not selected',withdrawn:'Withdrawn'};
+let D=null;
+
+function card(title){
+  const c=el('div','card');if(title)c.append(el('h2','',title));return c;
+}
+function render(root){
+  root.textContent='';
+  if(!D.open){
+    const c=card('Executive Club');
+    c.append(el('div','mut','The Executive Club is not open yet. Check back later.'));
+    root.append(c);return;
+  }
+  // ---- membership card
+  const m=D.member, mc=card('Your membership');
+  if(!m){
+    mc.append(el('div','mut','The Executive Club is an invitation-only membership for existing TradeLens accounts. Enter your invitation code to start an application.'));
+  }else{
+    const st=m.effective_status;
+    mc.append(kv('Tier',m.tier_label||m.tier),kv('Status',STATUS[st]||st,st==='active'?'win':(st==='rejected'||st==='ended'?'loss':(st==='suspended'||st==='expired'?'warn':'mut'))));
+    if(st==='active'&&m.fee_expires_at)mc.append(el('div','mut','Registration cover is paid until '+date(m.fee_expires_at)+'.'));
+    if(m.approved_equity_usd!=null)mc.append(kv('Approved equity',usd(m.approved_equity_usd)));
+    if(m.status_note)mc.append(el('div','mut','Note from TradeLens: '+m.status_note));
+    if(st==='applied')mc.append(el('div','mut','Accept the membership terms and the risk disclosure below. TradeLens reviews your application and sets your approved equity.'));
+    if(st==='approved')mc.append(el('div','mut','Your application is approved. Pay the one-time registration fee to activate your membership.'),linkLine('Go to Billing to pay the registration fee','/executive-billing.html'));
+    if(st==='active')mc.append(linkLine('Billing and profit-share statements','/executive-billing.html'),linkLine('Linked MT5 accounts','/executive-mt5.html'));
+  }
+  root.append(mc);
+
+  // ---- invite code
+  if(!m){
+    const c=card('Use an invitation code');
+    c.append(el('div','mut','Invitations are for existing TradeLens accounts only. Each code works once and has an expiry date.'));
+    const i=document.createElement('input');i.id='invcode';i.placeholder='EC-XXXXXXXXXX';i.autocapitalize='characters';i.maxLength=40;i.autocomplete='off';
+    const b=el('button','','Redeem invitation');b.style.marginTop='8px';const msg=el('div','mut');msg.style.marginTop='6px';
+    b.onclick=async()=>{if(!i.value.trim()){msg.className='err';msg.textContent='Enter your invitation code.';return}b.disabled=true;msg.className='mut';msg.textContent='';
+      try{await api('/api/execclub/redeem','POST',{code:i.value});await load()}catch(e){msg.className='err';msg.textContent=e.message;b.disabled=false}};
+    c.append(i,b,msg);root.append(c);
+    const q=new URLSearchParams(location.search).get('invite');if(q)i.value=q;
+  }
+
+  // ---- agreements
+  const ac=card('Agreements');ac.id='agreements';
+  ac.append(el('div','mut','Read and accept each agreement before you apply, link an MT5 account or choose a billing option. Accepting records the version and the date.'));
+  (D.agreements||[]).forEach(a=>{
+    const ok=(D.accepted||[]).includes(a.kind);
+    const otherOpt={fee_billing:'profit_share',profit_share:'fee_billing'}[a.kind];
+    const blocked=otherOpt&&!ok&&(D.accepted||[]).includes(otherOpt);
+    const box=el('div','agree');
+    const hd=el('div','hd');hd.append(el('span','',a.title),el('span',ok?'win':(blocked?'mut':'warn'),ok?'Accepted':(blocked?'Not available':'Not accepted')));
+    box.append(hd,el('div','mut',(NEED[a.kind]||'')+(NEED[a.kind]?' · ':'')+'Version '+a.version));
+    if(blocked){
+      box.append(el('p','',a.body));
+      box.append(el('div','mut','You accepted the terms of the other billing option. Option A and Option B are mutually exclusive: a member can accept the terms of only one of them.'));
+    }else if(ok){
+      const det=document.createElement('details');const sm=document.createElement('summary');sm.textContent='Read the text';det.append(sm);
+      const p=el('p','',a.body);det.append(p);box.append(det);
+    }else{
+      box.append(el('p','',a.body));
+      const b=el('button','','Accept '+a.title);b.style.marginTop='6px';
+      const note=el('div','mut');
+      b.onclick=async()=>{b.disabled=true;try{await api('/api/execclub/agreements/accept','POST',{kind:a.kind});await load()}catch(e){note.className='err';note.textContent=e.message;b.disabled=false}};
+      box.append(b,note);
+    }
+    ac.append(box);
+  });
+  if(m&&m.status==='applied'){
+    const missing=(D.agreements||[]).filter(a=>['membership_terms','risk_disclosure'].includes(a.kind)&&!(D.accepted||[]).includes(a.kind));
+    if(missing.length)ac.append(el('div','warn','TradeLens cannot approve your application until you accept: '+missing.map(a=>a.title).join(', ')+'.'));
+  }
+  root.append(ac);
+
+  // ---- tiers
+  const tc=card('Membership tiers');
+  tc.append(el('div','mut','Approved equity is the working equity you and TradeLens agree on. It stays inside your tier range, and the tier maximum is enforced on the server.'));
+  (D.tiers||[]).forEach(t=>{
+    const row=el('div','agree');
+    const hd=el('div','hd');hd.append(el('span','',t.label+' · '+usd(t.min_equity_usd)+' to '+(t.max_exclusive?'under ':'')+usd(t.max_equity_usd)),el('span','',t.member_share_pct+'/'+t.firm_share_pct));
+    row.append(hd,el('div','mut','Registration fee '+usd(t.registration_fee_usd)+' one time (covers setup and risk management for one year). Profit share: you keep '+t.member_share_pct+'% of eligible profit; TradeLens takes '+t.firm_share_pct+'%.'));
+    tc.append(row);
+  });
+  tc.append(el('div','warn','No return is guaranteed. AI fees are separate from the registration fee. The 15% quarterly fee is 15% of approved equity at the start of the quarter, paid upfront. Profit sharing is charged only on realized net profit above the high-water mark, after earlier losses are recovered.'));
+  root.append(tc);
+
+  // ---- referrals
+  if(D.can_refer){
+    const rc=card('Refer another account');
+    const mt=D.member||{};
+    rc.append(el('div','mut','Invite an existing TradeLens account to apply. The invitation carries your tier ('+(mt.tier_label||mt.tier||'')+'). You can have up to '+D.referral_max+' open referrals.'));
+    const ei=document.createElement('input');ei.type='email';ei.placeholder='Email of an existing TradeLens account';ei.autocomplete='off';
+    const ni=document.createElement('input');ni.placeholder='Note (optional)';ni.maxLength=200;ni.style.marginTop='6px';
+    const b=el('button','','Create referral link');b.style.marginTop='8px';const msg=el('div','mut');msg.style.marginTop='6px';
+    b.onclick=async()=>{if(!ei.value.trim()){msg.className='err';msg.textContent='Enter the email of an existing TradeLens account.';return}b.disabled=true;
+      try{const r=await api('/api/execclub/referrals','POST',{email:ei.value,note:ni.value});await load();msg.className='win';msg.textContent='Referral created for '+r.invitation.target_email+'. The link is below.'}
+      catch(e){msg.className='err';msg.textContent=e.message;b.disabled=false}};
+    rc.append(ei,ni,b,msg);
+    renderInvites(rc,D.referrals||[],true);
+    root.append(rc);
+  }
+
+  // ---- events and offers
+  if(m&&m.effective_status==='active'){
+    const ec=card('Events and opportunities');
+    ec.id='events';ec.append(el('div','mut','Places are limited and an application does not guarantee a place.'));root.append(ec);
+    const oc=card('Offers (right of first refusal)');
+    oc.id='offers';oc.append(el('div','mut','Offers open to your tier. Accepting is binding on your side; TradeLens will contact you with the next steps.'));root.append(oc);
+    loadEventsAndOffers();
+  }else{
+    const c=card('Events and opportunities');
+    c.append(el('div','mut','Events, business opportunities and offers are available once your membership is active.'));
+    root.append(c);
+  }
+  root.append(wrapFooter());
+}
+function wrapFooter(){const s=el('small','dis');s.innerHTML='Education and risk analysis only, not financial advice. Trading carries a high risk of loss. No return is guaranteed, including any mention of a 300% monthly ambition. <a href="/risk.html" style="color:var(--gold2)">Risk disclosure</a>';return s}
+function renderInvites(box,list,referral){
+  if(!list.length){box.append(el('div','empty',referral?'No referrals yet.':'No invitations yet.'));return}
+  list.forEach(v=>{
+    const row=el('div','agree');
+    const hd=el('div','hd');hd.append(el('span','',(v.target_email||'Invitation')+' · '+v.tier),el('span',v.status==='pending'?'warn':(v.status==='used'?'win':'mut'),v.status));
+    row.append(hd,el('div','mut','Created '+date(v.created_at)+' · expires '+date(v.expires_at)+(v.used_at?' · used '+date(v.used_at):'')));
+    if(v.status==='pending'&&v.link){const l=el('div','kv');const s=el('span','',v.link);s.style.cssText='word-break:break-all;font-size:12px';l.append(s,copyBtn(v.link));row.append(l)}
+    box.append(row);
+  });
+}
+async function loadEventsAndOffers(){
+  const eb=$('events'),ob=$('offers');if(!eb||!ob)return;
+  eb.textContent='';ob.textContent='';
+  try{
+    const [ev,ro]=await Promise.all([api('/api/execclub/events'),api('/api/execclub/rofr')]);
+    (ev.events||[]).forEach(e=>{
+      const row=el('div','agree');
+      const hd=el('div','hd');hd.append(el('span','',e.title),el('span','',e.kind==='opportunity'?'Opportunity':'Event'));
+      row.append(hd,el('div','mut',(e.min_tier?e.min_tier.charAt(0).toUpperCase()+e.min_tier.slice(1)+' and above · ':'')+(e.starts_at?when(e.starts_at):'')+(e.ends_at?' to '+when(e.ends_at):'')+(e.location?' · '+e.location:'')+(e.capacity?' · '+e.capacity+' places':'')));
+      if(e.description)row.append(el('p','',e.description));
+      if(e.application){
+        row.append(el('div',e.application.status==='approved'?'win':(e.application.status==='declined'?'loss':'mut'),APP[e.application.status]||e.application.status));
+        if(e.application.note)row.append(el('div','mut','Note: '+e.application.note));
+      }else{
+        const i=document.createElement('input');i.placeholder='Note (optional)';i.maxLength=500;
+        const b=el('button','','Apply');b.style.marginTop='8px';const msg=el('div','mut');
+        b.onclick=async()=>{b.disabled=true;try{await api('/api/execclub/events/'+e.id+'/apply','POST',{note:i.value});await loadEventsAndOffers()}catch(err){msg.className='err';msg.textContent=err.message;b.disabled=false}};
+        row.append(i,b,msg);
+      }
+      eb.append(row);
+    });
+    if(!(ev.events||[]).length)eb.append(el('div','empty','No events or opportunities are open right now.'));
+    (ro.offers||[]).forEach(o=>{
+      const row=el('div','agree');
+      const hd=el('div','hd');hd.append(el('span','',o.title),el('span','',o.targeted?'For you':(o.min_tier?o.min_tier.charAt(0).toUpperCase()+o.min_tier.slice(1)+' and above':'')));
+      row.append(hd,el('div','mut','Open'+(o.closes_at?' until '+when(o.closes_at):'')+(o.created_at?' · '+date(o.created_at):'')));
+      if(o.detail)row.append(el('p','',o.detail));
+      const btns=el('div','btns');const ya=el('button','','Accept'),na=el('button','ghost','Decline');btns.append(ya,na);
+      const msg=el('div','mut');
+      const send=async ok=>{if(ok&&!confirm('Accept this offer? TradeLens will contact you with the next steps.'))return;
+        try{await api('/api/execclub/rofr/'+o.id+'/respond','POST',{accept:ok});await loadEventsAndOffers()}catch(err){msg.className='err';msg.textContent=err.message}};
+      ya.onclick=()=>send(true);na.onclick=()=>send(false);
+      row.append(btns,msg);ob.append(row);
+    });
+    if(!(ro.offers||[]).length)ob.append(el('div','empty','No offers are open right now.'));
+  }catch(e){eb.append(el('div','err',e.message))}
+}
+async function load(){
+  const root=$('root');
+  try{
+    const pub=await api('/api/execclub/public');
+    D={open:pub.open,tiers:pub.tiers,agreements:[],accepted:[],member:null};
+    if(!pub.open){render(root);return}
+    try{const d=await api('/api/execclub');D=Object.assign(D,d)}
+    catch(e){root.textContent='';const c=card('Executive Club');c.append(el('div','mut',e.message));c.append(el('div','mut','The Executive Club is invitation-only. If you received an invitation code, sign in with the TradeLens account it was sent to.'));root.append(c);return}
+    render(root);
+  }catch(e){root.textContent='';const c=card('Executive Club');c.append(el('div','err',e.message));root.append(c)}
+}
+load();
+</script>
+<script src="/chat.js" defer></script>
+</body>
+</html>

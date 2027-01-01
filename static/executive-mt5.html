@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TradeLens Executive Club MT5</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/auth.js"></script>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main>
+<nav class="ecnav"><a href="/executive.html">Overview</a><a href="/executive-billing.html">Billing &amp; statements</a><a href="/executive-mt5.html" class="on">MT5 accounts</a></nav>
+<div id="msg"></div>
+<div id="root"><div class="card"><span class="mut">Loading...</span></div></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function kv(k,v,c){const d=el('div','kv');d.append(el('span','',k),el('span',c||'',v));return d}
+async function api(path,method,body){
+  const r=await fetch(path,{method:method||'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){const det=d.detail;throw new Error(typeof det==='string'?det:(Array.isArray(det)?det.map(x=>x.msg||JSON.stringify(x)).join('; '):('HTTP '+r.status)))}
+  return d;
+}
+const date=t=>t?new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'-';
+const ago=t=>{if(!t)return 'never';const s=Math.max(0,Math.floor(Date.now()/1000-t));return s<120?s+' seconds ago':s<7200?Math.round(s/60)+' minutes ago':s<172800?Math.round(s/3600)+' hours ago':Math.round(s/86400)+' days ago'};
+function card(title){const c=el('div','card');if(title)c.append(el('h2','',title));return c}
+function linkLine(text,href){const a=el('a','',text);a.href=href;a.style.cssText='display:block;margin-top:8px;color:var(--gold2)';return a}
+const MODE={fee:'Quarterly AI fee (Option A)',share:'Profit sharing (Option B)'};
+let M=null,A=null;
+function flash(text,cls){const w=$('msg');w.textContent='';const c=el('div','card');c.append(el('div',cls||'win',text));w.append(c);setTimeout(()=>{if(w.firstChild===c)w.textContent=''},6000)}
+function render(){
+  const root=$('root');root.textContent='';
+  const m=M.member;
+  if(!m){
+    const c=card('MT5 accounts');
+    c.append(el('div','mut','You do not have an Executive Club application yet. Start with your invitation code on the Overview page.'),linkLine('Go to Overview','/executive.html'));
+    root.append(c);return;
+  }
+  // gate
+  const gc=card('AI trading status');
+  const g=A.gate||{};
+  if(g.ok){gc.append(el('div','win','AI trading is allowed for your linked account'+(g.account&&g.account.login?' '+g.account.login:'')+'.'),el('div','mut','This checks your membership, your billing option, the quarterly fee period or profit-share session, and the tier equity maximum.'))}
+  else{gc.append(el('div','warn',g.reason||'AI trading is not available yet.'),el('div','mut','AI trading needs an active membership, a linked live USD MT5 account, a chosen billing option that is current, and live equity within your tier maximum.'))}
+  root.append(gc);
+
+  // connect via existing MT5 flow
+  const cc=card('Connect your MT5');
+  cc.append(el('div','mut','Connect your MT5 account on the MT5 page with the existing TradeLens flow: send your MT5 details there and TradeLens support sets up the connection. The Companion EA then reports your account to TradeLens. Only live accounts in US dollars can be linked to the Executive Club; demo accounts and other currencies cannot.'),
+    linkLine('Open the MT5 page','/mt5.html'));
+  if(A.can_report)cc.append(el('div','mut','Your membership lets the EA report while your application is approved or active, so the account can be checked before linking.'));
+  root.append(cc);
+
+  // agreement requirement
+  const accepted=M.accepted||[];
+  if(!accepted.includes('mt5_authorization')){
+    const wc=card('Agreement needed');
+    wc.append(el('div','warn','Accept the MT5 account linking and reporting agreement before you link an account.'),linkLine('Open agreements','/executive.html#agreements'));
+    root.append(wc);
+  }
+
+  // available accounts
+  const ac=card('Link a live USD account');
+  ac.append(el('div','mut','These are your MT5 connections on TradeLens. An account can be linked after the EA has reported it as live and in USD.'));
+  const av=A.available||[];
+  if(!av.length){
+    ac.append(el('div','empty','No MT5 connection found yet. Connect your MT5 on the MT5 page first.'),linkLine('Connect MT5','/mt5.html'));
+  }else{
+    av.forEach(a=>{
+      const row=el('div','agree');
+      const hd=el('div','hd');
+      const detail=(a.login||'no login yet')+(a.currency?' · '+a.currency:'')+(a.demo===true?' · DEMO':a.demo===false?' · LIVE':'');
+      hd.append(el('span','',(a.label||'MT5 account')+' · '+detail),el('span',a.linked?'mut':(a.eligible?'win':'warn'),a.linked?'Already linked':(a.eligible?'Ready to link':'Cannot link')));
+      row.append(hd);
+      if(a.reason&&!a.eligible&&!a.linked)row.append(el('div','mut',a.reason));
+      if(a.eligible){
+        const b=el('button','','Link this account');b.style.cssText='width:auto;padding:8px 14px;margin-top:8px';
+        const note=el('div','mut');
+        b.onclick=async()=>{b.disabled=true;try{await api('/api/execclub/accounts/link','POST',{ea_account_id:a.ea_account_id});await load();flash('Account linked. Choose a billing option on the Billing page before AI trading can start.')}catch(e){note.className='err';note.textContent=e.message;b.disabled=false}};
+        row.append(b,note);
+      }
+      ac.append(row);
+    });
+  }
+  root.append(ac);
+
+  // linked accounts
+  const lc=card('Linked accounts');
+  const linked=A.accounts||[];
+  if(!linked.length)lc.append(el('div','empty','No linked accounts yet.'));
+  linked.forEach(a=>{
+    const row=el('div','agree');
+    const hd=el('div','hd');
+    hd.append(el('span','',(a.label||'MT5 account')+(a.login?' · '+a.login:'')+(a.server?' · '+a.server:'')),el('span',a.status==='linked'?'win':'warn',a.status==='linked'?'Linked':a.status));
+    row.append(hd,el('div','mut','Linked '+date(a.linked_at)+' · last report '+ago(a.last_report_at)+' · billing option: '+(a.billing_mode?(MODE[a.billing_mode]||a.billing_mode):'none chosen')));
+    if(a.status==='linked'){
+      if(a.gate)row.append(el('div','warn','AI trading gate: '+a.gate));
+      else row.append(el('div','win','AI trading gate: allowed'));
+    }
+    if(a.status==='linked'&&!a.billing_mode)row.append(linkLine('Choose a billing option','/executive-billing.html'));
+    if(a.status!=='unlinked'){
+      const b=el('button','ghost','Unlink');b.style.cssText='width:auto;padding:6px 12px;margin-top:8px';
+      const note=el('div','mut');
+      b.onclick=async()=>{if(!confirm('Unlink this account from the Executive Club? AI trading stops for it. Your MT5 connection on TradeLens is not removed.'))return;
+        b.disabled=true;try{await api('/api/execclub/accounts/'+a.id+'/unlink','POST');await load();flash('Account unlinked.')}catch(e){note.className='err';note.textContent=e.message;b.disabled=false}};
+      row.append(b,note);
+    }
+    lc.append(row);
+  });
+  lc.append(el('div','mut','Unlinking does not remove your MT5 connection or its settings. TradeLens never withdraws money from your broker account.'));
+  root.append(lc);
+  const f=el('small','dis','Education and risk analysis only, not financial advice. Trading carries a high risk of loss. No return is guaranteed.');
+  root.append(f);
+}
+async function load(){
+  try{
+    const pub=await api('/api/execclub/public');
+    if(!pub.open){M={};const root=$('root');root.textContent='';const c=card('Executive Club');c.append(el('div','mut','The Executive Club is not open yet.'));root.append(c);return}
+    const [me,accts]=await Promise.all([api('/api/execclub'),api('/api/execclub/accounts')]);
+    M=me;A=accts;render();
+  }catch(e){$('root').textContent='';const c=card('MT5 accounts');c.append(el('div','mut',e.message));$('root').append(c)}
+}
+load();
+</script>
+<script src="/chat.js" defer></script>
+</body>
+</html>

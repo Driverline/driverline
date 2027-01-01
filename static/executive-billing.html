@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TradeLens Executive Club Billing</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040a1b">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
+<script src="/auth.js"></script>
+</head>
+<body>
+<header><a class="brand" href="/"><img src="/logo-mark.png" alt=""><span><b>Trade<i>Lens</i></b><small>by Driverline</small></span></a></header>
+<main>
+<nav class="ecnav"><a href="/executive.html">Overview</a><a href="/executive-billing.html" class="on">Billing &amp; statements</a><a href="/executive-mt5.html">MT5 accounts</a></nav>
+<div id="payopen"></div>
+<div id="root"><div class="card"><span class="mut">Loading...</span></div></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function kv(k,v,c){const d=el('div','kv');d.append(el('span','',k),el('span',c||'',v));return d}
+async function api(path,method,body){
+  const r=await fetch(path,{method:method||'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){const det=d.detail;throw new Error(typeof det==='string'?det:(Array.isArray(det)?det.map(x=>x.message||x.msg||JSON.stringify(x)).join('; '):('HTTP '+r.status)))}
+  return d;
+}
+const date=t=>t?new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'-';
+const usd=x=>x==null?'-':'$'+Number(x).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+function card(title){const c=el('div','card');if(title)c.append(el('h2','',title));return c}
+function linkLine(text,href){const a=el('a','',text);a.href=href;a.style.cssText='display:block;margin-top:8px;color:var(--gold2)';return a}
+const STATUS={applied:'Application received',approved:'Approved',active:'Active',suspended:'Suspended',ended:'Ended',rejected:'Not accepted',expired:'Expired'};
+const MODE={fee:'Quarterly AI fee (Option A)',share:'Profit sharing (Option B)'};
+const PSTATUS={open:'Open',due:'Awaiting payment',settled:'Settled'};
+const OPEN=['pending','submitted','confirming','review'];
+const amt=x=>x==null?'-':(x<0?'-':'')+usd(Math.abs(x));
+let B=null,M=null,BILL=null;
+function openOrder(product){return ((BILL&&BILL.orders)||[]).find(o=>o.product===product&&OPEN.includes(o.status))}
+function orderBox(box,o,what){
+  box.append(kv('Order',o.ref+' · '+usd(o.amount_usd)+' · '+o.status));
+  if(o.status==='pending'){
+    const b=el('button','','Continue payment');b.style.marginTop='8px';b.onclick=()=>showManual(o,BILL.pay||{});box.append(b);
+    const c=el('button','ghost','Cancel this order');c.style.cssText='width:auto;padding:6px 12px;margin-top:6px';
+    c.onclick=async()=>{try{await api('/api/billing/order/'+o.id+'/cancel','POST');await load()}catch(e){box.append(el('div','err',e.message))}};
+    box.append(c);
+  }else{
+    box.append(el('div','warn','Payment submitted. TradeLens will confirm it and '+what+'.'));
+  }
+}
+
+function render(){
+  const root=$('root');root.textContent='';
+  if(!M){root.append(missing());return}
+  const m=B.member;
+  if(!m){
+    const c=card('Executive Club billing');
+    c.append(el('div','mut','You do not have an Executive Club application yet. Start with your invitation code on the Overview page.'),linkLine('Go to Overview','/executive.html'));
+    root.append(c);return;
+  }
+  // membership summary
+  const mc=card('Membership');
+  const st=m.effective_status;
+  mc.append(kv('Tier',m.tier_label||m.tier),kv('Status',STATUS[st]||st,st==='active'?'win':'mut'),
+            kv('Registration fee',m.fee_paid?'Paid '+date(m.fee_paid_at):'Not paid',m.fee_paid?'win':'warn'),
+            kv('Registration cover',m.fee_expires_at?('Until '+date(m.fee_expires_at)):'-'),
+            kv('Approved equity',m.approved_equity_usd!=null?usd(m.approved_equity_usd):'Not set'));
+  if(m.status_note)mc.append(el('div','mut','Note from TradeLens: '+m.status_note));
+  const missingAgreements=kinds=>kinds.filter(k=>!(M.accepted||[]).includes(k));
+  root.append(mc);
+
+  // registration fee
+  const rc=card('Registration fee (one time)');
+  const regKey='ec_reg_'+m.tier;
+  if(m.fee_paid){
+    rc.append(el('div','win','The registration fee is paid. It covers setup and risk management until '+date(m.fee_expires_at)+'.'));
+    rc.append(el('div','mut','The registration fee is separate from AI billing and includes no AI service fee.'));
+  }else if(m.status!=='approved'){
+    rc.append(el('div','mut',st==='applied'?'You can pay the registration fee once TradeLens approves your application.':'The registration fee is not available for this membership status.'));
+  }else{
+    const fee=B.quotes&&B.quotes[regKey];
+    const oo=openOrder(regKey);
+    rc.append(el('div','mut','One-time payment for the '+m.tier_label+' tier, covers setup and risk management for one year. It is separate from AI fees.'));
+    if(oo){
+      orderBox(rc,oo,'activate your membership');
+    }else if(fee!=null){
+      rc.append(kv('Amount due',usd(fee)));
+      const b=el('button','','Pay '+usd(fee));b.style.marginTop='8px';b.onclick=()=>pick(regKey,rc,
+        'The registration fee is non-refundable once paid. It activates your membership for one year.');
+      rc.append(b);
+    }else{
+      const miss=missingAgreements(['membership_terms','risk_disclosure']);
+      rc.append(el('div','warn',miss.length?'Accept the membership terms and the risk disclosure on the Overview page first.':'The registration fee is not open right now. Ask TradeLens support.'));
+      if(miss.length)rc.append(linkLine('Open agreements','/executive.html#agreements'));
+    }
+  }
+  root.append(rc);
+
+  // quarterly fee
+  const qc=card('Option A · Quarterly AI fee');
+  qc.append(el('div','mut','15% of your approved equity at the start of the calendar quarter, paid upfront for that quarter. You keep 100% of profits while it is active. When the quarter ends the fee period expires; your membership and MT5 links are not affected.'));
+  const q=B.quotes&&B.quotes.ec_qfee;
+  const qo=openOrder('ec_qfee');
+  if(qo){
+    qc.append(el('div','mut','Quarterly AI fee for this calendar quarter.'));
+    orderBox(qc,qo,'apply it to this quarter');
+  }else if(q!=null){
+    qc.append(kv("This quarter's fee",usd(q)));
+    const b=el('button','','Pay '+usd(q));b.style.marginTop='8px';b.onclick=()=>pick('ec_qfee',qc,
+      'The quarterly AI fee covers this calendar quarter and is not refunded once the quarter has started.');
+    qc.append(b);
+  }else if(B.option==='share'){
+    qc.append(el('div','mut','Profit sharing (Option B) is the billing option for your membership. Option A and Option B are mutually exclusive, so the quarterly AI fee is not available.'));
+  }else if(m.effective_status!=='active'){
+    qc.append(el('div','mut','The quarterly fee is available once your membership is active.'));
+  }else if(missingAgreements(['fee_billing']).length){
+    qc.append(el('div','warn','Accept the quarterly AI fee terms on the Overview page first.'),linkLine('Open agreements','/executive.html#agreements'));
+  }else{
+    qc.append(el('div','mut','The quarterly fee is not available right now. It may already be paid for this quarter, or a profit-share period is open for one of your accounts.'));
+  }
+  if((B.service_periods||[]).length){
+    qc.append(el('h2','','Quarterly fee periods'));
+    B.service_periods.forEach(p=>{
+      const row=el('div','kv');
+      row.append(el('span','',date(p.starts_at)+' to '+date(p.ends_at)+' · '+usd(p.fee_usd)),el('span',p.status==='active'?'win':'mut',p.status));
+      qc.append(row);
+    });
+  }
+  root.append(qc);
+
+  // accounts and option choice
+  const ac=card('AI billing option per MT5 account');
+  ac.append(el('div','mut','Option A (quarterly fee) and Option B (profit sharing) are mutually exclusive. Accept the terms of one option and choose it for your linked MT5 account. The choice is fixed: you cannot switch to the other option. Profit sharing takes only realized net profit above the high-water mark, after earlier losses are recovered.'));
+  const accts=(B.accounts||[]).filter(a=>a.status==='linked');
+  if(!accts.length){
+    ac.append(el('div','empty','No linked MT5 accounts yet.'),linkLine('Link an MT5 account','/executive-mt5.html'));
+  }else{
+    accts.forEach(a=>{
+      const box=el('div','agree');
+      const hd=el('div','hd');hd.append(el('span','',(a.label||'MT5 account')+(a.login?' · '+a.login:'')),el('span',a.billing_mode?'win':'warn',a.billing_mode?(MODE[a.billing_mode]||a.billing_mode):'No option chosen'));
+      box.append(hd,el('div','mut','Linked '+date(a.linked_at)+(a.billing_since?' · billing since '+date(a.billing_since):'')));
+      const btns=el('div','btns');const msg=el('div','mut');
+      const choose=async mode=>{
+        if(mode==='share'&&!confirm('Choose profit sharing for this account? TradeLens takes its share of realized net profit above the high-water mark, after earlier losses are recovered.'))return;
+        try{const r=await api('/api/execclub/billing/option','POST',{account_id:a.id,mode});await load();}
+        catch(e){msg.className='err';msg.textContent=e.message}
+      };
+      const lock=B.option||a.billing_mode||null;
+      if(lock){
+        const b=el('button',a.billing_mode===lock?'':'ghost','Use '+(lock==='fee'?'Option A · quarterly fee':'Option B · profit sharing'));
+        b.onclick=()=>choose(lock);
+        btns.append(b);
+        if(a.billing_mode===lock)msg.textContent='This account uses '+MODE[lock]+'. Option A and Option B are mutually exclusive; this membership cannot switch to the other option.';
+      }else{
+        const bf=el('button','ghost','Use Option A · quarterly fee'),bs=el('button','ghost','Use Option B · profit sharing');
+        bf.onclick=()=>choose('fee');bs.onclick=()=>choose('share');
+        btns.append(bf,bs);
+      }
+      box.append(btns,msg);
+      ac.append(box);
+    });
+  }
+  ac.append(el('div','mut','Option A needs the quarterly fee terms (fee_billing). Option B needs the profit sharing terms (profit_share). A member can accept the terms of only one option.'));
+  root.append(ac);
+
+  // statements
+  const sc=card('Profit-share statements');
+  sc.append(el('div','mut','Each calendar quarter is one statement per account on profit sharing. Eligible profit is realized net profit above the high-water mark. No return is guaranteed.'));
+  const ps=B.ps_periods||[];
+  if(!ps.length){sc.append(el('div','empty','No statements yet.'))}
+  ps.forEach(p=>{
+    const row=el('div','agree');
+    const hd=el('div','hd');
+    hd.append(el('span','',date(p.starts_at)+' to '+date(p.ends_at)+(p.login?' · '+p.login:'')),el('span',p.status==='settled'?'win':(p.status==='due'?'warn':'mut'),PSTATUS[p.status]||p.status));
+    row.append(hd,el('div','mut','Realized net '+usd(p.realized_net_usd)+' · eligible profit '+usd(p.eligible_profit_usd)+' · TradeLens share '+usd(p.firm_share_usd)+' · your share '+usd(p.member_share_usd)));
+    if(p.reference)row.append(el('div','mut','Settlement reference: '+p.reference+(p.settled_at?' · '+date(p.settled_at):'')));
+    const v=el('button','ghost','View statement');v.style.cssText='width:auto;padding:6px 12px;margin-top:6px';
+    v.onclick=()=>showStatement(p.id);row.append(v);
+    sc.append(row);
+  });
+  root.append(sc);
+
+  // payments
+  const pc=card('Payments');
+  const pays=B.payments||[];
+  if(!pays.length)pc.append(el('div','empty','No payments yet.'));
+  pays.forEach(p=>{
+    const row=el('div','kv');
+    row.append(el('span','',(p.kind==='registration'?'Registration fee':'Quarterly AI fee')+' · '+p.method+' · '+date(p.created_at)+(p.ref?' · '+p.ref:'')),el('span','win',usd(p.amount_usd)));
+    pc.append(row);
+  });
+  root.append(pc);
+  const f=el('small','dis');f.innerHTML='No return is guaranteed. Fees are never taken from your TradeLens wallet or signal balance. <a href="/terms.html?from=billing" style="color:var(--gold2)">Terms, Refunds and Support</a>';
+  root.append(f);
+}
+
+// ---- payment: creates an ordinary billing order for an Executive Club product, then completes it here or on Billing
+function pick(product,box,note){
+  const old=box.querySelector('.pick');if(old){old.remove();return}
+  const p=el('div','pick');p.style.cssText='margin-top:10px;border-top:1px solid var(--line);padding-top:10px';
+  p.append(el('div','warn',note));
+  const row=el('div','btns');row.style.flexWrap='wrap';
+  const api_=BILL||{};
+  Object.entries(api_.methods||{}).forEach(([method,label])=>{
+    const b=el('button','ghost',label);b.style.cssText='width:auto;padding:8px 12px';
+    b.onclick=async()=>{b.disabled=true;try{const r=await api('/api/billing/order','POST',{product,method,accepted:true});showManual(r.order,r.pay||api_.pay||{})}catch(e){alert(e.message);b.disabled=false}};
+    row.append(b);
+  });
+  const nr=api_.naira||{};
+  if(nr.enabled){const b=el('button','','Pay with Naira · bank transfer');
+    b.onclick=async()=>{b.disabled=true;try{const r=await api('/api/pay/naira/order','POST',{product,accepted:true});location.href='/billing.html#naira'}catch(e){alert(e.message);b.disabled=false}};
+    row.append(b);p.append(el('div','mut','Naira payment instructions open on the Billing page.'))}
+  const cr=api_.crypto||{};
+  if(cr.enabled){const b=el('button','','Pay with USDT · automatic');
+    b.onclick=async()=>{b.disabled=true;try{const r=await api('/api/pay/crypto/order','POST',{product,accepted:true});location.href='/billing.html#crypto'}catch(e){alert(e.message);b.disabled=false}};
+    row.append(b);p.append(el('div','mut','Automatic USDT payment instructions open on the Billing page.'))}
+  p.append(row,el('div','mut','Signals and wallet balance are never used for Executive Club fees.'));
+  box.append(p);
+}
+function showManual(o,pay){
+  const w=$('payopen');w.textContent='';
+  const c=card('Pay for '+o.label);
+  c.append(el('div','mut','Order reference '+o.ref+'. Pay the exact amount shown, then enter your transaction ID below.'));
+  const net=o.method==='trc20'?'TRON (TRC20)':'BNB Smart Chain (BEP20)';
+  c.append(kv('Amount',usd(o.amount_usd)+' USDT'),kv('Network',net),kv('Address',pay[o.method]||'Ask support for the address'));
+  c.append(el('div','warn','Send only USDT, on the '+net+' network. Funds sent on the wrong network can be lost.'));
+  if(pay.note)c.append(el('div','mut',pay.note));
+  const i=document.createElement('input');i.placeholder='Transaction ID or transfer reference';
+  const msg=el('div','err');
+  const go=el('button','','I have paid');go.style.marginTop='8px';
+  go.onclick=async()=>{go.disabled=true;try{await api('/api/billing/order/'+o.id+'/paid','POST',{txid:i.value});w.textContent='';await load()}catch(e){msg.textContent=e.message;go.disabled=false}};
+  const cx=el('button','ghost','Cancel this order');cx.style.marginTop='8px';
+  cx.onclick=async()=>{try{await api('/api/billing/order/'+o.id+'/cancel','POST');w.textContent='';await load()}catch(e){msg.textContent=e.message}};
+  c.append(i,go,cx,msg);w.append(c);w.scrollIntoView({behavior:'smooth'});
+}
+async function showStatement(pid){
+  const w=$('stdetail');if(!w)return;
+  w.textContent='';const c=card('Statement');w.append(c);
+  try{
+    const r=await api('/api/execclub/statements/'+pid);const s=r.statement;
+    c.append(kv('Period',date(s.starts_at)+' to '+date(s.ends_at)),
+      kv('Account',(s.label||'MT5 account')+(s.login?' · '+s.login:'')),
+      kv('Status',PSTATUS[s.status]||s.status),
+      kv('Starting equity',usd(s.start_equity_usd)),
+      kv('Realized net',usd(s.realized_net_usd)),
+      kv('High-water mark at start',usd(s.hwm_start_usd)),
+      kv('Eligible profit',usd(s.eligible_profit_usd)),
+      kv('TradeLens share ('+Math.round((s.firm_pct||0)*100)+'%)',usd(s.firm_share_usd)),
+      kv('Your share ('+Math.round((s.member_pct||0)*100)+'%)',usd(s.member_share_usd)));
+    if(s.settled_at)c.append(kv('Settled',date(s.settled_at)+(s.reference?' · '+s.reference:'')));
+    if(s.note)c.append(el('div','mut','Note: '+s.note));
+    c.append(el('h2','','Closed deals in this period'));
+    const led=s.ledger||[];
+    if(!led.length)c.append(el('div','empty','No closed deals in this period.'));
+    led.forEach(x=>{
+      const row=el('div','agree');
+      const hd=el('div','hd');
+      hd.append(el('span','',(x.kind==='trade'?(x.symbol||'Trade')+' · '+x.deal_id:(x.kind==='withdrawal'?'Withdrawal':'Adjustment')+' · '+x.deal_id)),el('span',x.net_usd>=0?'win':'loss',(x.net_usd>=0?'+':'')+usd(x.net_usd)));
+      row.append(hd);
+      if(x.kind==='trade')row.append(el('div','mut','Profit '+amt(x.profit_usd)+' · commission '+amt(x.commission_usd)+' · swap '+amt(x.swap_usd)+' · closed '+date(x.closed_at)));
+      if(x.note)row.append(el('div','mut',x.note));
+      c.append(row);
+    });
+    c.append(el('div','mut',s.risk_disclosure||''));
+    w.scrollIntoView({behavior:'smooth'});
+  }catch(e){c.append(el('div','err',e.message))}
+}
+function missing(){const c=card('Executive Club billing');c.append(el('div','mut','You do not have access to the Executive Club billing page.'));return c}
+async function load(){
+  try{
+    const [pub,me,bill,binfo]=await Promise.all([api('/api/execclub/public'),api('/api/execclub'),api('/api/execclub/billing'),api('/api/billing').catch(()=>({}))]);
+    if(!pub.open){M={};const root=$('root');root.textContent='';const c=card('Executive Club');c.append(el('div','mut','The Executive Club is not open yet.'));root.append(c);return}
+    M=me;B=bill;BILL=binfo;
+    if($('stdetail'))$('stdetail').remove();
+    const d=el('div');d.id='stdetail';$('root').after(d);
+    render();
+  }catch(e){$('root').textContent='';const c=card('Executive Club billing');c.append(el('div','mut',e.message));$('root').append(c)}
+}
+load();
+</script>
+<script src="/chat.js" defer></script>
+</body>
+</html>

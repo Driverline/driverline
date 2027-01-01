@@ -161,7 +161,10 @@ def import_mt5(uid: int, login, rows: list, offset: int = 0, fresh: list = None)
             try:
                 sym, direction = str(r["symbol"])[:60], r["type"]
                 entry, exit_p = float(r["open"]), float(r["close"])
-                lots, profit = float(r["volume"]), float(r["profit"])
+                # The Companion EA reports gross profit plus commission and swap separately; older EAs report net profit
+                # with neither field, so this keeps the journal's net P&L for both.
+                lots = float(r["volume"])
+                profit = float(r["profit"]) + float(r.get("commission") or 0) + float(r.get("swap") or 0)
                 sl, tp = float(r.get("sl") or 0) or None, float(r.get("tp") or 0) or None
                 opened, closed, pid = int(r["opened"]) - offset, int(r["closed"]) - offset, int(r["id"])
             except (KeyError, TypeError, ValueError):

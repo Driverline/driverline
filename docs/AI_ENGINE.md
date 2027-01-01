@@ -115,3 +115,26 @@ A structure test says a pattern exists. The diagnostics ask whether a member cou
 ## Rollback
 Unset `DRIVERLINE_ENGINE_SHADOW` (or set it to 0) and redeploy to stop the shadow loop. Suspend any model from Admin.
 `ai_signals` and `risk_events` are additive tables; reverting the commit leaves them unused.
+
+
+## Other symbols and timeframes (7 Dec 2026)
+- The probe now also checks Volatility 25, 50 and 75 (`R_25`, `R_50`, `R_75`) and reports history depth for D1, H4, H1, M5 and M1.
+- The ingest job takes an optional `tf` (M1, M5, M15, M30, H1, H4, D1). The default is M5, so existing calls behave as before.
+  M5 keeps the 7 to 365 day range and tick statistics. Other timeframes accept 7 to 6000 days (at most 120,000 bars) and store no tick statistics.
+- Datasets are keyed by symbol and timeframe, so an H1 download never overwrites M5 candles. "Validate again" passes the timeframe.
+- The research buttons (baselines, candidates, diagnostics, tick and structure tests) appear only for M5 datasets; they are unchanged.
+- No schema change: the tables already had a `tf` column. Nothing here is visible to members.
+- "Download all for the multi-timeframe study" (admin button, `POST /api/admin/engine/ingest/batch`) downloads and validates H4, H1 and D1 (365 days) for R_25, R_50, R_75 and stpRNG in one job, one pair at a time over a single connection (Deriv refuses bursts of new connections with HTTP 429; a refused or dropped connection is reopened after a pause). A failed pair is recorded in the run and the rest carry on. Deriv serves about one year of D1 and H4 history.
+- The multi-timeframe study (`app/engine/mtf.py`, `POST /api/admin/engine/mtf`, see `docs/MTF_STUDY.md`) reads the stored H4 and H1 candles of R_25, R_50, R_75 and stpRNG and evaluates development and validation only.
+
+## EMA crossover study
+`app/engine/xover.py`, job `xover_job`, route `POST /api/admin/engine/xover`, status field `xover`. See `docs/XOVER_STUDY.md`. Run kind `xover`; hypothesis model `hypothesis:ema_crossover`.
+
+## ZigZag/EMA meeting study
+See docs/MEET_STUDY.md. Job `meet`, route `/api/admin/engine/meet`, status field `meet`.
+
+## Pivot anticipation study
+See docs/ANTIC_STUDY.md. Job `antic`, route `/api/admin/engine/antic`, status field `antic`.
+
+## SQE-Lite
+See docs/SQE_LITE.md. Job `sqe`, route `/api/admin/engine/sqe`, status field `sqe`, flag `DRIVERLINE_SQE_LITE`.

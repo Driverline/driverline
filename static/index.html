@@ -20,6 +20,7 @@ a.tile{position:relative;display:flex;flex-direction:column;align-items:center;j
   background:linear-gradient(160deg,#0a1b42,#050d24);border:1px solid var(--line);border-top-color:rgba(26,168,255,.45);border-radius:16px;color:var(--tx);text-decoration:none}
 a.tile:active{transform:scale(.97);border-color:var(--gold)}
 a.tile svg{width:38px;height:38px;stroke:var(--gold2);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+a.tile img.ticon{width:38px;height:38px;object-fit:contain}
 a.tile b{font-size:16px}
 a.tile small{color:var(--mut);font-size:12.5px;line-height:1.3}
 a.tile .dlb{position:absolute;top:8px;right:8px;display:inline-block;background:var(--gold,#e8b84a);color:#02122c;border-radius:99px;font-size:11px;font-weight:700;padding:1px 7px}
@@ -64,6 +65,7 @@ const I={ // simple line icons, 24x24
   partner:'<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20c0-4 3-6 6-6s6 2 6 6M15 14c3-1 6 1 6 5"/>',
   guide:'<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
   connect:'<path d="M4 5h16v11H9l-5 4z"/><path d="M7 13l3-3 2 2 4-4"/>',
+  execclub:'<path d="M3 17l2-9 4 4 3-6 3 6 4-4 2 9z"/><path d="M4 20h16"/>',
   admin:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'
 };
 const T={ // where each tab points: icon and a plain-words line for people new to trading
@@ -72,6 +74,7 @@ const T={ // where each tab points: icon and a plain-words line for people new t
   '/risk.html':['risk','See how much you could lose'],
   '/journal.html':['journal','Look back at your trades'],
   '/mt5.html':['mt5','Connect and protect your trading account'],
+  '/executive.html':['execclub','Invitation-only membership'],
   '/alerts.html':['alerts','Get a push when a price is close to your level'],
   '/auto.html':['auto','Trades signals for you, inside your limits'],
   '/options.html':['options','Rise/Fall and Accumulators, with strict risk limits'],
@@ -85,7 +88,8 @@ const T={ // where each tab points: icon and a plain-words line for people new t
   '/admin-messages.html':['messages','Members’ messages'],
   '/admin-payments.html':['billing','Payments'],
   '/admin-partners.html':['partner','Partner management'],
-  '/admin-rewards.html':['rewards','Rewards management']
+  '/admin-rewards.html':['rewards','Rewards management'],
+  '/admin-executive.html':['execclub','Executive Club management']
 };
 function tile(a){
   const href=a.getAttribute('href'),m=T[href]||['analysis',''];
@@ -104,6 +108,10 @@ function build(){
     const href=a.getAttribute('href');if(href==='/')return;
     (a.dataset.admin?ag:g).append(tile(a));
   });
+  const ac=document.createElement('a');ac.href='/academy.html';ac.className='tile';          // not a tab: the WorldStreet Mastery Academy training-partner page
+  const aim=document.createElement('img');aim.src='/academy-icon.png';aim.alt='';aim.className='ticon';
+  const an=document.createElement('b');an.textContent='WorldStreet Mastery Academy';const as=document.createElement('small');as.textContent='Training Partner';
+  ac.append(aim,an,as);const al=g.querySelector('a.tile[href="/alerts.html"]');if(al)al.after(ac);else g.append(ac);   // sits right after the Alerts tile
   const gl=document.createElement('a');gl.href='/guide.html';gl.textContent='Guide';g.append(tile(gl));        // not a tab: it opens the guided tour
   const cn=document.createElement('a');cn.href='/connect.html';cn.textContent='Android app';g.append(tile(cn));  // not a tab: the TradeLens Connect download page
   document.getElementById('adminh').hidden=ag.hidden=!ag.children.length;

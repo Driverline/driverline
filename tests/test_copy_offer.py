@@ -12,6 +12,8 @@ from test_copy_trading import CT, cl, eapoll, eareport, pos, q, mk_user   # noqa
 class Offer(T.World, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        CT.LOT_FALLBACK = False                                            # these tests are about the percentage limit itself; the lot fallback has its own tests
+        self.addCleanup(setattr, CT, "LOT_FALLBACK", True)
         eareport(self.km, "9000", [pos(901, volume=0.4)], 1000.0)          # 4% trade
         self.f = self.follower("o", balance=10000.0, mode="mirror")
 

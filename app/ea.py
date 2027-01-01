@@ -356,6 +356,12 @@ async def report(request):
         except Exception as e:
             con.raw.rollback()
             print(f"[mt5req] report hook failed: {type(e).__name__}", flush=True)
+        try:                                       # Executive Club: live/USD check and observed equity snapshots (execclub_mt5.py)
+            from . import execclub_mt5
+            execclub_mt5.on_report(con, uid, aid, state, int(now))
+        except Exception as e:
+            con.raw.rollback()
+            print(f"[execclub] report hook failed: {type(e).__name__}: {e}", flush=True)
         try:                                       # founding members: read the funded balance the EA reported (perks.py)
             from . import perks
             perks.verify_founder(uid, state["account"])
@@ -374,6 +380,11 @@ async def report(request):
             autotrade.on_closed(aid, closed, int(_f(acc.get("server_offset"))))
         except Exception as e:
             print(f"[auto] closed hook failed: {type(e).__name__}: {e}", flush=True)
+        try:                                   # Executive Club profit sharing: import closed deals once (profit + commission + swap)
+            from . import execclub_mt5
+            execclub_mt5.on_closed(uid, aid, closed, int(_f(acc.get("server_offset"))))
+        except Exception as e:
+            print(f"[execclub] closed hook failed: {type(e).__name__}: {e}", flush=True)
     out = risk_check(state, rules)
     fresh: list = []
     out["journal"] = journal.import_mt5(uid, acc.get("login"), closed, int(_f(acc.get("server_offset"))), fresh) if closed else 0
