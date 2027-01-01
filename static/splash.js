@@ -37,6 +37,12 @@
     if(done)return;done=true;d.classList.add('out');document.documentElement.style.overflow=prev;
     setTimeout(function(){if(d.parentNode)d.parentNode.removeChild(d);if(st.parentNode)st.parentNode.removeChild(st)},650);
   }
-  d.addEventListener('click',close);
+  function tap(e){                       // a tap skips the splash and also opens the tab or tile under the finger
+    var x=e&&e.clientX,y=e&&e.clientY;close();
+    if(x==null||y==null||(x===0&&y===0))return;
+    var under=document.elementFromPoint(x,y),target=under&&under.closest?under.closest('a,button'):null;
+    if(target&&!target.disabled)target.click();
+  }
+  d.addEventListener('click',tap);
   setTimeout(close,reduce?900:3300);
 })();
