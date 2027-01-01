@@ -67,6 +67,11 @@ def _fresh(key):
     return hit[1] if hit and time.time() - hit[0] < CACHE_TTL else None
 
 
+async def healthz(request):
+    """Liveness check for the hosting platform. No sign-in and no database read."""
+    return JSONResponse({"status": "ok"})
+
+
 async def instruments(request):
     auth.require_user(request)
     return JSONResponse([{"key": k, "name": v[1]} for k, v in INSTRUMENTS.items()])
@@ -102,7 +107,7 @@ async def tradecard(request):
         closed = _closed_note(key, candles)
         if closed:
             out["card_error"], out["market_closed"] = closed, True
-        elif not auth.has_quota(user):
+        elif not auth.reserve_quota(user):          # atomic: parallel requests cannot pass the daily limit
             used, limit = auth.quota(user)
             out["card_error"] = f"Daily AI limit reached ({used}/{limit}). Showing computed facts only."
         else:
@@ -117,11 +122,11 @@ async def tradecard(request):
                     out["pending"] = pending_orders.build_pending(facts, out["card"], candles, key)
                 except Exception as e:
                     print(f"[pending] could not build the orders: {type(e).__name__}: {e}", flush=True)
-                auth.consume_quota(user)
                 if market(key) == "synthetic":
                     radar.record_analysis(key, out["card"])  # feeds Smart Analysis Timing; never raises
                 _cache[key] = (time.time(), dict(out))
             except Exception as e:  # fall back to computed facts only
+                auth.release_quota(user)               # the analysis was not given: give the credit back
                 print(f"[ai] {type(e).__name__}: {redact(str(e))[:300]}", flush=True)
                 out["card_error"] = _friendly(str(e))
     return JSONResponse(out)
@@ -174,6 +179,7 @@ async def http_error(request, exc):
 
 
 routes = [
+    Route("/healthz", healthz),
     Route("/api/instruments", instruments),
     Route("/api/verify", verify),
     Route("/api/analysis/{key}", analysis),
@@ -217,4 +223,34 @@ routes = [
     Mount("/", app=StaticFiles(directory=str(STATIC_DIR), html=True), name="static"),
 ]
 
-app = Starlette(routes=routes, exception_handlers={HTTPException: http_error}, lifespan=lifespan)
+class _SecurityHeaders:
+    """Adds browser security headers to every HTTP response."""
+    _HEADERS = [
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+        (b"strict-transport-security", b"max-age=31536000"),
+        (b"content-security-policy", b"frame-ancestors 'none'"),
+    ]
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {k.lower() for k, _ in headers}
+                headers += [(k, v) for k, v in self._HEADERS if k not in present]
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.inner(scope, receive, send_with_headers)
+
+
+app = _SecurityHeaders(Starlette(routes=routes, exception_handlers={HTTPException: http_error}, lifespan=lifespan))

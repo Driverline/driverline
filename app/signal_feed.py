@@ -46,6 +46,7 @@ SCHEMA = """
         bt_t DOUBLE PRECISION, status TEXT NOT NULL DEFAULT 'open', expires_at BIGINT NOT NULL,
         closed_at BIGINT, result_r DOUBLE PRECISION, UNIQUE(instrument, style, setup, bar_epoch));
     CREATE INDEX IF NOT EXISTS ix_signals_created ON signals(created_at);
+    CREATE INDEX IF NOT EXISTS ix_signals_status ON signals(status);
     CREATE TABLE IF NOT EXISTS signal_opens(user_id INTEGER NOT NULL, signal_id BIGINT NOT NULL, day TEXT NOT NULL,
         created_at BIGINT NOT NULL, counted INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(user_id, signal_id));
     CREATE TABLE IF NOT EXISTS user_prefs(user_id INTEGER PRIMARY KEY, signal_limit INTEGER, pending_limit INTEGER,

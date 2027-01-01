@@ -253,9 +253,9 @@ class SafetyTests(Base):
         imports = {l.split()[1].split(".")[0] for l in src.splitlines() if l.startswith(("import ", "from "))}
         self.assertTrue(imports <= {"argparse", "json", "os", "re", "sys", "urllib", "pathlib"}, imports)
         for f in (ROOT / "app").glob("*.py"):
-            if f.name == "recap.py":                                              # the one owner-approved exception: the daily channel recap (docs/DAILY_RECAP.md)
+            if f.name in ("recap.py", "connect_alerts.py"):                       # owner-approved exceptions: the daily channel recap (docs/DAILY_RECAP.md) and Telegram alerts for linked Connect members (connect_alerts.py)
                 continue
-            self.assertNotIn("api.telegram.org", f.read_text(), f.name)          # the web app is untouched: no bot, no webhook, no polling
+            self.assertNotIn("api.telegram.org", f.read_text(), f.name)          # the app itself never calls the Telegram API: no bot session, no polling
         self.assertNotIn("InpTgToken", src)
 
 
