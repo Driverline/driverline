@@ -33,6 +33,8 @@
     if(ad)try{const r=await f('/api/admin/inbox/summary');if(r.ok){const j=await r.json();setBadge(ad,(j.unread||0)+(j.alerts||0))}}catch(x){}
     const wd=document.querySelector('nav.tabs a[href="/admin-whatsapp.html"]');
     if(wd)try{const r=await f('/api/admin/whatsapp/summary');if(r.ok)setBadge(wd,(await r.json()).unread||0)}catch(x){}
+    const td=document.querySelector('nav.tabs a[href="/admin-telegram.html"]');
+    if(td)try{const r=await f('/api/admin/telegram/summary');if(r.ok)setBadge(td,(await r.json()).unread||0)}catch(x){}
   };
   function tabs(){
     const h=document.querySelector('header');
@@ -115,6 +117,8 @@
     if(location.pathname==='/admin-messages.html')m.className='on';n.append(m);
     const wa=document.createElement('a');wa.href='/admin-whatsapp.html';wa.textContent='WhatsApp';wa.dataset.admin='1';
     if(location.pathname==='/admin-whatsapp.html')wa.className='on';n.append(wa);
+    const tg=document.createElement('a');tg.href='/admin-telegram.html';tg.textContent='Telegram';tg.dataset.admin='1';
+    if(location.pathname==='/admin-telegram.html')tg.className='on';n.append(tg);
     const p=document.createElement('a');p.href='/admin-payments.html';p.textContent='Payments';p.dataset.admin='1';
     if(location.pathname==='/admin-payments.html')p.className='on';n.append(p);
     const q=document.createElement('a');q.href='/admin-partners.html';q.textContent='Partners';q.dataset.admin='1';
