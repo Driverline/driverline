@@ -35,13 +35,15 @@
     if(wd)try{const r=await f('/api/admin/whatsapp/summary');if(r.ok)setBadge(wd,(await r.json()).unread||0)}catch(x){}
     const td=document.querySelector('nav.tabs a[href="/admin-telegram.html"]');
     if(td)try{const r=await f('/api/admin/telegram/summary');if(r.ok)setBadge(td,(await r.json()).unread||0)}catch(x){}
+    const sp=document.querySelector('nav.tabs a[href="/support.html"]');
+    if(sp)try{const r=await f('/api/support/summary');if(r.ok)setBadge(sp,(await r.json()).unread||0)}catch(x){}
   };
   function tabs(){
     const h=document.querySelector('header');
     if(!h||document.querySelector('nav.tabs')||/^\/(login|reset)/.test(location.pathname))return;
     const here=location.pathname==='/index.html'?'/':location.pathname;
     const n=document.createElement('nav');n.className='tabs';
-    [['Home','/'],['Analysis','/analysis.html'],['Signals','/signals.html'],['Alerts','/alerts.html'],['Risk','/risk.html'],['Journal','/journal.html'],['MT5','/mt5.html'],['Billing','/billing.html'],['Messages','/inbox.html']].forEach(([t,u])=>{
+    [['Home','/'],['Analysis','/analysis.html'],['Signals','/signals.html'],['Alerts','/alerts.html'],['Risk','/risk.html'],['Journal','/journal.html'],['MT5','/mt5.html'],['Billing','/billing.html'],['Messages','/inbox.html'],['Support','/support.html']].forEach(([t,u])=>{
       const a=document.createElement('a');a.href=u;a.textContent=t;if(u===here)a.className='on';n.append(a)});
     const w=document.createElement('div');w.className='dltop';h.before(w);w.append(h,n);   // logo and tabs stay together at the top while the page scrolls
   }

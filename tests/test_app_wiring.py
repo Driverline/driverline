@@ -73,15 +73,35 @@ class Wiring(unittest.TestCase):
         self.assertEqual(self.anon.get("/api/admin/telegram/status").status_code, 401)
         self.assertEqual(self.m.post("/api/admin/telegram/send", json={"chat_id": "555000111", "body": "x"}).status_code, 403)
         self.assertEqual(self.m.post("/api/admin/telegram/set-webhook").status_code, 403)
+        self.assertEqual(self.anon.get("/api/support/thread").status_code, 401)
+        self.assertEqual(self.anon.post("/api/support/messages", json={"body": "x"}).status_code, 401)
+        self.assertEqual(self.m.get("/api/admin/telegram/app/1").status_code, 403)
+        self.assertEqual(self.m.post("/api/admin/telegram/app/send", json={"user_id": 1, "body": "x"}).status_code, 403)
 
     def test_pages_and_nav(self):
-        for p in ("/inbox.html", "/admin-messages.html", "/admin-whatsapp.html", "/admin-telegram.html", "/billing.html"):
+        for p in ("/inbox.html", "/support.html", "/admin-messages.html", "/admin-whatsapp.html", "/admin-telegram.html", "/billing.html"):
             self.assertEqual(self.anon.get(p).status_code, 200, p)
         js = self.anon.get("/auth.js").text
         self.assertIn("'Messages','/inbox.html'", js)
+        self.assertIn("'Support','/support.html'", js)
         self.assertIn("/admin-messages.html", js)
         self.assertIn("/admin-whatsapp.html", js)
         self.assertIn("/admin-telegram.html", js)
+
+    def test_in_app_support_end_to_end(self):
+        self.assertEqual(self.m.post("/api/support/messages", json={"body": "Help me with MT5"}).status_code, 200)
+        convs = self.a.get("/api/admin/telegram").json()["conversations"]
+        mine = [c for c in convs if c["channel"] == "app" and c["user_id"] == self.mid]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual((mine[0]["unread"], mine[0]["last"]["body"]), (1, "Help me with MT5"))
+        self.assertTrue(mine[0]["email"].endswith("@t.example"))
+        self.assertEqual(self.a.post("/api/admin/telegram/app/send", json={"user_id": self.mid, "body": "We are on it"}).status_code, 200)
+        t = self.m.get("/api/support/thread").json()
+        self.assertEqual([(m["direction"], m["body"]) for m in t["messages"]][-1], ("out", "We are on it"))
+        self.assertEqual(self.m.get("/api/support/summary").json()["unread"], 1)
+        self.m.post("/api/support/read")
+        self.assertEqual(self.m.get("/api/support/summary").json()["unread"], 0)
+        self.assertEqual(self.o.get("/api/support/thread").json()["messages"], [])
 
     def test_billing_and_admin_perks_show_the_new_numbers(self):
         b = self.m.get("/api/billing").json()
