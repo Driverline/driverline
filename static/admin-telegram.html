@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>TradeLens Telegram support (admin)</title>
+<title>TradeLens support inbox (admin)</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#040a1b">
 <link rel="manifest" href="/manifest.json">
@@ -16,6 +16,8 @@
 .conv b{display:block;overflow-wrap:anywhere}
 .conv small{display:block;color:var(--mut);overflow-wrap:anywhere;margin-top:2px}
 .dot{display:inline-block;background:var(--gold);color:#02122c;border-radius:99px;font-size:11px;font-weight:700;padding:1px 7px;margin-left:6px;vertical-align:middle}
+.ch{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;border-radius:99px;padding:1px 7px;margin-right:6px;vertical-align:middle;border:1px solid var(--line);color:var(--gold2)}
+.ch.app{color:#4fd8ff;border-color:#4fd8ff}
 .msg{max-width:86%;padding:9px 12px;border-radius:12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.35}
 .msg small{display:block;margin-top:4px;color:var(--mut);font-size:11px}
 .msg.me{margin-left:auto;background:#0d2a63;border:1px solid var(--line)}
@@ -29,15 +31,16 @@
 <div class="mut" id="me"></div>
 <div id="note" class="mut"></div>
 
-<div class="card"><h2>Telegram support <span id="tgn"></span></h2>
+<div class="card"><h2>Support inbox <span id="tgn"></span></h2>
   <div class="mut" id="tgstat">Loading...</div>
-  <div class="mut" style="margin:4px 0 6px">Messages sent to the TradeLens support bot on Telegram. Open a conversation to read it and reply on Telegram.</div>
+  <div class="mut" style="margin:4px 0 6px">Messages from Telegram (@TradeLensSupportai) and from the Support page in the app. Open a conversation to read it and reply. Telegram replies go back through the bot; app replies appear in the member's Support page.</div>
   <button id="tgsetwebhook" style="margin-bottom:6px">Register webhook with Telegram</button>
   <div id="tgwebnote" class="mut" style="margin-bottom:6px"></div>
   <div id="tgconvs"><span class="mut">Loading...</span></div>
 </div>
 
 <div class="card" id="tgcard" hidden><h2 id="tghead"></h2>
+  <div class="mut" id="tgto" style="margin-bottom:4px"></div>
   <div id="tgthread"></div>
   <textarea id="tgreply" rows="3" maxlength="2000" placeholder="Reply on Telegram"></textarea>
   <button id="tgsend" style="margin-top:8px">Send on Telegram</button>
@@ -51,7 +54,10 @@ async function api(path,method,body){
   const r=await fetch('/api/admin'+path,{method:method||'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
   const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:('HTTP '+r.status));return d}
 const when=t=>new Date(t*1000).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-let tgOpen=null,busy=false;
+let openKey=null,busy=false;
+const keyOf=c=>c.channel+':'+(c.channel==='app'?c.user_id:c.tg_chat_id);
+function chTag(c){return el('span','ch'+(c.channel==='app'?' app':''),c.channel==='app'?'App':'Telegram')}
+function basePath(channel,id){return channel==='app'?'/telegram/app/'+id:'/telegram/'+id}
 async function loadStatus(){
   try{const d=await api('/telegram/status');let s;
     if(d.token_conflict)s='Set-up problem: TELEGRAM_SUPPORT_BOT_TOKEN has the same value as an existing TradeLens bot token. Create a separate support bot and use its token.';
@@ -66,28 +72,36 @@ async function loadConvs(){
   const d=await api('/telegram'),box=$('tgconvs');box.textContent='';
   const unread=d.conversations.reduce((a,c)=>a+c.unread,0);
   $('tgn').textContent='';if(unread)$('tgn').append(el('span','dot',unread+' unread'));
-  if(!d.conversations.length)box.append(el('div','mut','No Telegram conversations yet. Messages sent to the support bot appear here.'));
+  if(!d.conversations.length)box.append(el('div','mut','No conversations yet. Telegram messages and Support page messages appear here.'));
   d.conversations.forEach(c=>{
-    const b=el('button','conv'+(tgOpen===c.tg_chat_id?' on':''));
-    const t=el('b','',c.display);if(c.unread)t.append(el('span','dot',String(c.unread)));
+    const b=el('button','conv'+(openKey===keyOf(c)?' on':''));
+    const t=el('b');t.append(chTag(c),document.createTextNode(c.display));if(c.unread)t.append(el('span','dot',String(c.unread)));
     b.append(t,el('small','',(c.last?(c.last.direction==='out'?'You: ':'')+c.last.body+(c.last.status==='failed'?' (not sent)':'')+' · '+when(c.last.created_at):'')));
-    b.onclick=()=>openTg(c.tg_chat_id);box.append(b)});
+    b.onclick=()=>openConv(keyOf(c));box.append(b)});
 }
-async function openTg(id){
-  tgOpen=id;const d=await api('/telegram/'+id),t=$('tgthread');t.textContent='';
-  $('tgcard').hidden=false;$('tghead').textContent=d.contact.display;
+async function openConv(key){
+  openKey=key;const [channel,id]=key.split(':');
+  const d=await api(basePath(channel,id)),t=$('tgthread');t.textContent='';
+  $('tgcard').hidden=false;$('tghead').textContent='';
+  $('tghead').append(chTag({channel}),document.createTextNode(d.contact.display));
+  $('tgto').textContent=channel==='app'?"Replies appear in the member's Support page in the app.":'Replies are sent to the customer on Telegram.';
+  $('tgreply').placeholder=channel==='app'?'Reply in the app':'Reply on Telegram';
+  $('tgsend').textContent=channel==='app'?'Send in the app':'Send on Telegram';
   d.messages.forEach(m=>{const x=el('div','msg '+(m.direction==='out'?'me':'them'));
-    const state=m.status==='failed'?' · not sent':m.status==='dry_run'?' · dry run':(m.status?' · '+m.status:'');
-    x.append(document.createTextNode(m.body),el('small','',(m.direction==='out'?'You':'Customer')+state+' · '+when(m.created_at)+(m.error?' · '+m.error:'')));t.append(x)});
+    const state=m.status==='failed'?' · not sent':m.status==='dry_run'?' · dry run':(m.status&&m.status!=='sent'&&m.status!=='received'?' · '+m.status:'');
+    x.append(document.createTextNode(m.body),el('small','',(m.direction==='out'?'You':(channel==='app'?'Member':'Customer'))+state+' · '+when(m.created_at)+(m.error?' · '+m.error:'')));t.append(x)});
   t.scrollTop=t.scrollHeight;
-  if(d.messages.some(m=>m.direction==='in'&&!m.read)){await api('/telegram/'+id+'/read','POST');if(window.dlBadge)window.dlBadge()}
+  if(d.messages.some(m=>m.direction==='in'&&!m.read)){await api(basePath(channel,id)+'/read','POST');if(window.dlBadge)window.dlBadge()}
   await loadConvs();
 }
 $('tgsend').onclick=async()=>{
-  const body=$('tgreply').value.trim();$('tgmsg').textContent='';$('tgmsg').className='err';if(!body||!tgOpen)return;$('tgsend').disabled=true;
-  try{const r=await api('/telegram/send','POST',{chat_id:tgOpen,body});$('tgreply').value='';await openTg(tgOpen);
-    if(r.dry_run){$('tgmsg').className='mut';$('tgmsg').textContent='Dry run: the reply was recorded but not sent to Telegram.';}}
-  catch(e){try{await openTg(tgOpen)}catch(x){}$('tgmsg').className='err';$('tgmsg').textContent=e.message}
+  const body=$('tgreply').value.trim();$('tgmsg').textContent='';$('tgmsg').className='err';if(!body||!openKey)return;$('tgsend').disabled=true;
+  const [channel,id]=openKey.split(':');
+  try{
+    const r=channel==='app'?await api('/telegram/app/send','POST',{user_id:Number(id),body}):await api('/telegram/send','POST',{chat_id:id,body});
+    $('tgreply').value='';await openConv(openKey);
+    if(r.dry_run){$('tgmsg').className='mut';$('tgmsg').textContent='Dry run: the reply was recorded but not sent to Telegram.';}
+  }catch(e){try{await openConv(openKey)}catch(x){}$('tgmsg').className='err';$('tgmsg').textContent=e.message}
   $('tgsend').disabled=false;
 };
 $('tgsetwebhook').onclick=async()=>{
